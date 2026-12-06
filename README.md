@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.8` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.9` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。

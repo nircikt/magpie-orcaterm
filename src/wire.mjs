@@ -406,27 +406,61 @@ export function translateSse(upstreamBody, { model, includeUsage = false, onActi
         // 第一帧带 role，客户端靠它初始化 message
         push(frame({ role: "assistant", content: "" }))
 
-        // 边流边发，只在两种情况下刹车：
-        //   ① 已经看到信封开口 {"action": → 从那里起一律不发（末尾统一砍掉）；
-        //   ② 尾部正好是开口的前半截（跨帧断开，比如这帧末尾只有一个 `{`）→ 留到下一帧再判。
-        // 这样普通回答仍然是逐字流式（不改变增量边界），只有真出现信封时才停。
+        // 边流边发，但绝不把信封推出去：
+        //   ① 出现过 `{"action":` → 从开口起一律不发（收尾统一解包）；
+        //   ② 尾部有**未闭合的 JSON 对象**（`{` 后面去空白是引号或还没内容）→ 先按住，
+        //      等它闭合再判。
+        // 为什么不用「前缀匹配 {"action"」那套：实测 `{\n  "action"` 在中途会落到
+        // 「匹配不上、兜底放行」的分支，把信封开头几个字节推给客户端（2026-12-06 实测泄漏）。
+        // 按「花括号是否闭合」判断与键名无关，任何 JSON 对象开头都拦得住。
         let emitted = 0
         const MARK = /\{\s*"action"\s*:/i
-        const PARTIAL = /\{\s*(?:"(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?\s*:?\s*$/i
         // 模型常把信封当代码块写：```json ⏎ {"action":…} ⏎ ```
         // 开头是围栏就整体按住 —— 否则围栏先流出去、收尾再把正文取出来就没处放了（无法回撤）。
         const FENCE_START = /^\s*```/i
+
+        /**
+         * 找最后一个「像 JSON 对象开头且尚未闭合」的 `{` 位置；没有返回 -1。
+         *
+         * 判据：从该 `{` 到结尾的花括号深度仍 > 0，且 `{` 后面去空白是引号或空
+         * （= 还在写键名）。这样普通文本里成对的 `{…}`、或 `{见上}` 这种不会误伤。
+         */
+        const unclosedJsonStart = (acc) => {
+          let depth = 0
+          let lastOpen = -1
+          let inStr = false
+          let esc = false
+          for (let i = 0; i < acc.length; i++) {
+            const ch = acc[i]
+            if (inStr) {
+              if (esc) esc = false
+              else if (ch === "\\") esc = true
+              else if (ch === '"') inStr = false
+              continue
+            }
+            if (ch === '"') inStr = true
+            else if (ch === "{") {
+              depth++
+              if (depth === 1) lastOpen = i
+            } else if (ch === "}") {
+              if (depth > 0) depth--
+              if (depth === 0) lastOpen = -1
+            }
+          }
+          if (lastOpen < 0) return -1
+          const after = acc.slice(lastOpen + 1).replace(/^\s+/, "")
+          return after === "" || after.startsWith('"') ? lastOpen : -1
+        }
+
         const flushPrefix = () => {
           const acc = state.sentContent ?? ""
-          const m = MARK.exec(acc)
           let safeLen
           if (FENCE_START.test(acc)) {
             safeLen = 0 // 可能是围栏包的信封：全部按住，等流结束再判定
-          } else if (m) {
-            safeLen = m.index // 信封开口之后一律不发
           } else {
-            const p = PARTIAL.exec(acc)
-            safeLen = p ? p.index : acc.length // 可能是开口的半截 → 先留着
+            const m = MARK.exec(acc)
+            const open = unclosedJsonStart(acc)
+            safeLen = m ? m.index : open >= 0 ? open : acc.length
           }
           if (safeLen > emitted) {
             push(frame({ content: acc.slice(emitted, safeLen) }))
@@ -454,8 +488,19 @@ export function translateSse(upstreamBody, { model, includeUsage = false, onActi
           return
         }
 
-        // 收尾：处理信封，再把手里保留的那段发出去
-        let finalText = stripAnswerEnvelope(state.sentContent ?? "")
+        // 收尾：先解包信封（completion / ask 都要），再把手里保留的那段发出去
+        //
+        // ⚠ 上游对任务型请求回的是 `action:"ask"` + question/options（无 taskCompletion），
+        //   旧版只认 taskCompletion → ask 信封原样当 JSON 吐出去，表现「回一句就结束」。
+        const parsed = parseAnswerEnvelope(state.sentContent ?? "")
+        let finalText = parsed
+          ? parsed.text || state.sentContent
+          : stripAnswerEnvelope(state.sentContent ?? "")
+        // 信封里的 thinking 当思考补发：上游把思考放在信封字段里，不走 reasoningContent
+        if (parsed?.reasoning && parsed.reasoning !== state.sentReasoning) {
+          push(frame({ reasoning_content: parsed.reasoning }))
+          state.sentReasoning = parsed.reasoning
+        }
         // 只有思考没有正文：把思考当正文补发。否则客户端显示一个空白回答，
         // 而用户看到的「模型没说话」其实只是它想完了没说。
         if (!finalText.trim() && state.sentReasoning) finalText = state.sentReasoning
@@ -513,35 +558,120 @@ export function isActionEnvelope(obj) {
   return typeof action === "string" && action.trim() !== ""
 }
 
+/** 剥掉可能包着信封的 ```json 围栏。 */
+function defenced(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim()
+}
+
 /**
- * 整段回答就是信封 → 取出 `taskCompletion`；不是信封就原样返回。
+ * 把 ask/review 信封的 `question` + `options` 拼成一段可读正文。
+ *
+ * 为什么要拼：上游对**任务型**请求不直接干，而是先反问 + 给选项（实测 2026-12-06：
+ * `{"action":"ask","question":"需要查看哪台服务器？","options":[...]}`，**没有 taskCompletion**）。
+ * 旧版只取 `taskCompletion`，ask 信封取不到就把整坨 JSON 原样吐给客户端 ——
+ * 表现就是「回一句（JSON 开头）就自动结束」。拼成反问 + 选项，用户才知道要选什么才能继续。
+ */
+function askText(obj) {
+  const question = String(obj.question ?? obj.Question ?? "").trim()
+  const options = Array.isArray(obj.options) ? obj.options : Array.isArray(obj.Options) ? obj.Options : []
+  const list = options
+    .map((o) => String(o ?? "").trim())
+    .filter(Boolean)
+    .map((o, i) => `${i + 1}. ${o}`)
+  if (!question && !list.length) return ""
+  const parts = []
+  if (question) parts.push(question)
+  if (list.length) parts.push(["可选：", ...list].join("\n"))
+  return parts.join("\n\n")
+}
+
+/**
+ * `action:"review"` + `tool`：模型想调用 **OrcaTerm 客户端**的工具（实测 2026-12-06：
+ * `{"action":"review","tool":{"type":"mcp","mcpServer":"mcp-server-orcaterm-oauth",
+ * "name":"orcaterm_list_connections",…}}`）。
+ *
+ * 这些工具只存在于 OrcaTerm 官方客户端里，纯 API 反代执行不了。旧版把这坨 JSON 原样
+ * 透给客户端 → 用户看到花括号，然后 `finish_reason:stop`，像「回一句就自动结束」。
+ * 这里换成一句人话，说明为什么停、以及怎么继续。
+ */
+function reviewText(obj) {
+  const tool = obj && typeof obj.tool === "object" && obj.tool ? obj.tool : null
+  if (!tool) return ""
+  const name = String(tool.name ?? "").trim()
+  const desc = String(tool.description ?? "").trim()
+  const server = String(tool.mcpServer ?? "").trim()
+  if (!name && !desc) return ""
+  const where = server ? `（服务 ${server}）` : ""
+  return (
+    `〔需要 OrcaTerm 客户端工具${name ? ` ${name}` : ""}${where}` +
+    `${desc ? `：${desc}` : ""}〕\n` +
+    "这个工具只在 OrcaTerm 官方客户端里可用，纯 API 接入执行不了。" +
+    "请直接在消息里说明目标服务器（IP 或名称）和你想要的结果，我用文本方式继续帮你。"
+  )
+}
+
+/**
+ * 解析上游动作信封（完整 JSON 才解析，半包返回 null）。
+ *
+ * 返回 `{ action, text, reasoning }`：
+ *  · action=completion / done → text 取 `taskCompletion`（跨轮的直接答案）
+ *  · action=ask                → text 取 `question` + `options`（反问 + 选项）
+ *  · action=review            → 有 tool 就说明「要客户端工具、纯 API 跑不了」，
+ *                               否则退到 question/options
+ *  · 任何 action 的 `thinking` 都归到 reasoning（客户端当思考显示，不混进正文）
+ *
+ * `extra`（整段不是信封时才有）：正文前面还有正文、信封只是尾部 ——
+ * 这种情况由 stripTrailingEnvelope 处理，这里返回 null 让调用方走那条路。
+ *
+ * @param {unknown} text 累积正文（可能带 ```json 围栏）
+ * @returns {{ action: string, text: string, reasoning: string } | null}
+ */
+export function parseAnswerEnvelope(text) {
+  const s = defenced(text)
+  if (!s.startsWith("{")) return null
+  let obj
+  try {
+    obj = JSON.parse(s)
+  } catch {
+    return null // 还在流、或模型自己写了花括号：不是我们的信封
+  }
+  if (!isActionEnvelope(obj)) return null
+  const action = String(obj.action ?? obj.Action ?? "").trim().toLowerCase()
+  const reasoning = String(obj.thinking ?? obj.Thinking ?? "")
+  const completion = obj.taskCompletion ?? obj.TaskCompletion
+  let body = ""
+  if (typeof completion === "string" && completion.trim()) body = completion
+  else if (action === "review") body = reviewText(obj) || askText(obj)
+  else if (action === "ask") body = askText(obj)
+  return { action, text: body, reasoning }
+}
+
+/**
+ * 整段回答就是信封 → 取出可读正文；不是信封就原样返回。
  *
  * 前缀 ```json 围栏先剥掉（模型常把 JSON 当代码块写）。
  */
 export function unwrapAnswer(text) {
   const raw = String(text ?? "")
-  const s = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim()
-  if (!s.startsWith("{")) return raw
-  let obj
-  try {
-    obj = JSON.parse(s)
-  } catch {
-    return raw // 还在流、或模型自己写了花括号：不动它
-  }
-  if (!isActionEnvelope(obj)) return raw
-  const completion = obj.taskCompletion ?? obj.TaskCompletion
-  return typeof completion === "string" ? completion : raw
+  const parsed = parseAnswerEnvelope(raw)
+  if (!parsed) return raw
+  // 信封解析成功但正文为空（比如 ask 只给了 thinking）：回退原文，别把回答清空
+  return parsed.text || raw
 }
 
 /**
- * 信封缀在正文**后面**（流式最常见的形态）：从尾部把它砍掉。
+ * 信封缀在正文**后面**（流式最常见的形态）：从尾部把它处理掉。
  *
- * 从最后一个 `{"action"` 往前试：第一个尾部能整体 `JSON.parse` 成功且前面还有正文的位置就砍。
+ * 从最后一个 `{"action"` 往前试：第一个尾部能整体 `JSON.parse` 成功且前面还有正文的位置。
  * 围栏算信封的一部分，不留在正文里。
+ *
+ * ⚠ 2026-12-06 实测：任务型请求常是「正文 + 尾部 action:"review" + tool」，
+ *   只砍掉信封会让用户以为回答被截断（不知道模型其实想调客户端工具）。
+ *   所以 review + tool 时把信封**换成一句说明**留在正文后面；其余 action 照旧砍掉。
  */
 export function stripTrailingEnvelope(text) {
   const raw = String(text ?? "")
@@ -561,7 +691,14 @@ export function stripTrailingEnvelope(text) {
       .trim()
     try {
       const obj = JSON.parse(tail)
-      if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return raw.slice(0, idx).replace(/\s+$/, "")
+      if (isActionEnvelope(obj)) {
+        const head = raw.slice(0, idx).replace(/\s+$/, "")
+        if (!head.trim()) continue // 整段就是信封：交给 unwrapAnswer / parseAnswerEnvelope
+        const action = String(obj.action ?? obj.Action ?? "").trim().toLowerCase()
+        // review + 客户端工具：换成可读说明，别让回答看起来被截断
+        const note = action === "review" ? reviewText(obj) : ""
+        return note ? `${head}\n\n${note}` : head
+      }
     } catch {
       /* 从这里解析不成一个完整对象：试更靠前的开口 */
     }
@@ -592,14 +729,24 @@ export async function collectCompletion(upstreamBody, { model, onAction } = {}) 
   })
 
   let content = state.sentContent
-  if (!content && state.sentReasoning) content = state.sentReasoning
-  // 上游常把答案包进自己的动作信封：{"action":"completion","taskCompletion":"…"}
-  // 直接透传用户会看到一堆带花括号的 JSON（实测 kimi-k3 就这样）
-  content = stripAnswerEnvelope(content)
+  let reasoning = state.sentReasoning
+  if (!content && reasoning) content = reasoning
+  // 上游常把答案包进自己的动作信封：
+  //   {"action":"completion","taskCompletion":"…"}       ← 直接答案
+  //   {"action":"ask","question":"…","options":[…]}}     ← 任务型请求的反问（无 taskCompletion）
+  // 直接透传用户会看到一堆带花括号的 JSON（实测 kimi-k3 / OrcaTerm 任务型都这样）
+  const parsed = parseAnswerEnvelope(content)
+  if (parsed) {
+    content = parsed.text || content
+    // 信封里的 thinking 是上游的思考，放进 reasoning_content（客户端按思考显示）
+    if (parsed.reasoning) reasoning = parsed.reasoning
+  } else {
+    content = stripAnswerEnvelope(content)
+  }
   if (!String(content).trim()) throw emptyFailure("上游返回了空回复（有数据帧但没有正文）")
 
   const message = { role: "assistant", content }
-  if (state.sentReasoning) message.reasoning_content = state.sentReasoning
+  if (reasoning) message.reasoning_content = reasoning
 
   return {
     id: `chatcmpl-${randomUUID()}`,
@@ -607,5 +754,8 @@ export async function collectCompletion(upstreamBody, { model, onAction } = {}) 
     created: Math.floor(Date.now() / 1000),
     model: modelName,
     choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }],
+    // 把上游的 action 一起带给 loader：loader 据此设置 X-OrcaTerm-Action，
+    // 客户端才知道这是「反问（ask）」还是「最终答案（completion）」
+    ...(parsed?.action ? { action: parsed.action } : {}),
   }
 }

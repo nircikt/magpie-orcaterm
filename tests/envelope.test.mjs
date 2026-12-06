@@ -6,7 +6,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { isActionEnvelope, stripAnswerEnvelope, stripTrailingEnvelope, translateSse, unwrapAnswer } from "../src/wire.mjs"
+import { isActionEnvelope, parseAnswerEnvelope, stripAnswerEnvelope, stripTrailingEnvelope, translateSse, unwrapAnswer } from "../src/wire.mjs"
 
 const ENV_OBJ = (text) => `{"action":"completion","ph_1":"--","taskCompletion":${JSON.stringify(text)}}`
 
@@ -112,4 +112,62 @@ test("流式：围栏包着的信封也不会漏出来（模型爱把 JSON 当�
     })
     .join("")
   assert.equal(text, "ORCA 42", "围栏和信封都不能出现在输出里")
+})
+
+// ── 2026-12-06 实测回归：ask 信封（任务型请求的反问）────────────────────────
+//
+// 上游对任务型 prompt 回的是 `{"action":"ask","question":…,"options":[…]}`，
+// **没有 taskCompletion**。旧版 unwrapAnswer 只认 taskCompletion → 返回原始 JSON，
+// 客户端看到一坨花括号然后 finish_reason:stop，表现就是「回一句就自动结束」。
+
+const ASK_OBJ = {
+  action: "ask",
+  thinking: "用户需要查看磁盘，先确认目标服务器。",
+  question: "需要查看哪台服务器的磁盘使用情况？",
+  options: ["列出我的服务器连接", "我有服务器 IP 或名称直接搜索"],
+}
+
+test("parseAnswerEnvelope：completion 取 taskCompletion，thinking 归 reasoning", () => {
+  const r = parseAnswerEnvelope(ENV_OBJ("答案"))
+  assert.equal(r.action, "completion")
+  assert.equal(r.text, "答案")
+  assert.equal(parseAnswerEnvelope("纯文本"), null)
+  assert.equal(parseAnswerEnvelope('{"foo":1}'), null)
+})
+
+test("parseAnswerEnvelope：ask 信封拼出 question + options（不再吐 JSON）", () => {
+  const r = parseAnswerEnvelope(JSON.stringify(ASK_OBJ))
+  assert.equal(r.action, "ask")
+  assert.match(r.text, /需要查看哪台服务器的磁盘使用情况？/)
+  assert.match(r.text, /1\. 列出我的服务器连接/)
+  assert.match(r.text, /2\. 我有服务器 IP 或名称直接搜索/)
+  assert.equal(r.text.includes("action"), false, "正文里不能残留信封字段名")
+  assert.match(r.reasoning, /先确认目标服务器/)
+})
+
+test("unwrapAnswer：ask 信封 → 可读反问（不是原始 JSON）", () => {
+  const out = unwrapAnswer(JSON.stringify(ASK_OBJ))
+  assert.ok(out.includes("需要查看哪台服务器"), "必须取出 question")
+  assert.equal(out.trim().startsWith("{"), false, "不能是原始 JSON")
+})
+
+test("流式：ask 信封不会把 JSON 流给客户端，输出的是反问正文 + reasoning", async () => {
+  const raw = JSON.stringify(ASK_OBJ)
+  const frames = [{ content: raw.slice(0, 40) }, { content: raw.slice(40) }]
+  const out = await readAll(translateSse(sseResponse(frames), { model: "deepseek-v4-flash" }))
+  const parsed = out
+    .split("\n\n")
+    .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))
+    .map((l) => {
+      try {
+        return JSON.parse(l.slice(6))?.choices?.[0]?.delta ?? {}
+      } catch {
+        return {}
+      }
+    })
+  const content = parsed.map((d) => d.content ?? "").join("")
+  const reasoning = parsed.map((d) => d.reasoning_content ?? "").join("")
+  assert.ok(content.includes("需要查看哪台服务器"), "反问要作为正文发出")
+  assert.equal(content.includes('"action"'), false, "信封字段名不能出现在正文里")
+  assert.match(reasoning, /先确认目标服务器/, "thinking 要走 reasoning_content")
 })

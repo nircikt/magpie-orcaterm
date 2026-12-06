@@ -517,9 +517,18 @@ export function headKind(text) {
   return "text"
 }
 
-/** 从首帧里读上游的 action 标记（客户端靠它区分"最终答案"和"反问"）*/
+/**
+ * 从首帧里读上游的 action 标记（客户端靠它区分「最终答案」和「反问」）。
+ *
+ * 实测（2026-12-06）上游的四种 action：
+ *   completion —— 正常答案（taskCompletion 有内容）
+ *   ask        —— 反问 + 选项（任务型请求的默认行为，**没有 taskCompletion**）
+ *   review     —— 待复核的执行计划
+ *   done       —— 收尾
+ * 旧版只认 ask|review|done，把最常见的 completion 漏掉了。
+ */
 export function actionOf(text) {
-  const match = /"action"\s*:\s*"?\s*(ask|review|done)\b/i.exec(String(text ?? ""))
+  const match = /"action"\s*:\s*"?\s*(completion|ask|review|done)\b/i.exec(String(text ?? ""))
   return match ? match[1].toLowerCase() : ""
 }
 

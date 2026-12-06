@@ -1,3 +1,45 @@
+## 0.4.9 — 2026-12-06
+
+**修掉「给任务只回一句就自动结束」—— 上游的 ask / review 信封被原样当 JSON 吐出去**
+
+现象：给插件一个**任务**（「帮我查看服务器磁盘使用情况」），它回一句就 `finish_reason:stop`，
+而且那一句常常是 JSON 开头（`{` / `"action"`），用户以为回答被截断。
+
+根因（真凭据逆向上游，三组 prompt 实测 2026-12-06）：
+
+| prompt | 上游信封 | 旧版行为 |
+|---|---|---|
+| 闲聊「介绍你自己」 | `{"action":"completion","thinking":…,"taskCompletion":"…"}` | ✅ 正常解包 |
+| 任务「查看磁盘」 | `{"action":"ask","thinking":…,"question":"…","options":[…]}`，**无 taskCompletion** | ❌ `unwrapAnswer` 取不到 taskCompletion → **原样返回 JSON** |
+| 任务「执行 df -h」 | `{"action":"review","tool":{"name":"orcaterm_list_connections",…}}`（要调 OrcaTerm 客户端工具） | ❌ 同上，且尾部信封被泄漏 |
+
+三个独立缺陷：
+1. `unwrapAnswer()` 只认 `taskCompletion`，对 ask / review 信封返回原文 → 客户端显示一坨 JSON。
+2. `flushPrefix()` 的「半截开口」正则只覆盖到 `{"action"` 之前，遇到 `"action"` 的闭合引号
+   就落到兜底分支**放行**，把信封头部推给客户端（流式下实测泄漏）。
+3. `actionOf()` 只认 `ask|review|done`，漏了最常见的 `completion`，
+   导致 `X-OrcaTerm-Action` 头从来不出现。
+
+改法：
+- 新增 `parseAnswerEnvelope()`：completion/done → `taskCompletion`；ask → `question` + `options`
+  拼成「反问 + 可选：1./2./3.」；review + tool → 写成一句人话
+  （说明该工具只在 OrcaTerm 客户端可用、纯 API 执行不了、请直接说明目标服务器）；`thinking` → `reasoning_content`。
+- `flushPrefix()` 改用「**未闭合 JSON 对象**」检测（花括号深度 + 字符串状态机），
+  与键名无关，任何信封开头都拦得住。
+- `stripTrailingEnvelope()` 遇到 review + tool 不再简单砍掉，而是换成说明留在正文后。
+- `actionOf()` 补上 `completion`；`collectCompletion()` 把 action 带回 loader 设置响应头。
+
+验证（全部实测）：
+- 任务型 → 正文是「〔需要 OrcaTerm 客户端工具 orcaterm_list_connections…〕这个工具只在
+  OrcaTerm 官方客户端里可用…」，无 JSON 泄漏。
+- 脚本型任务（写日志清理 bash 脚本）→ **2308 字完整回答**，带代码块与逐行讲解。
+- 排障型任务 → 257 字排查计划 + 「可选：1. 先不连服务器，只给我排查命令清单 / 2. 连接服务器排查 / 3. 取消」。
+- `node --test` 231/231（新增 4 条 ask/review 信封回归）、`node scripts/check.mjs` 83/83。
+
+> 能力边界（实测得出，如实记录）：纯 API 接入**不能**执行 OrcaTerm 客户端的 MCP 工具
+> （列连接、跑命令）。咨询、写作、写脚本、给方案这类纯文本任务完整可用；
+> 需要真正登录服务器执行的任务，上游会请求工具，现在会明确告知而不是假装回答完。
+
 ## 0.4.8 — 2026-12-06
 
 **修掉扫码登录时「the plugin host quit: exit status 1」—— 浏览器页面都起不来**
