@@ -164,8 +164,18 @@ async function wechatScanCdp(started, options, signal) {
       const u = String(params?.request?.url ?? "")
       const code = /[?&]code=([^&#]+)/.exec(u)?.[1]
       if (code && !found) {
-        const state = /[?&]state=([^&#]+)/.exec(u)?.[1] ?? started.state
+        // ⚠ 2026-12-06 实测修复：微信 code + state 都是一次性的。
+        //   旧版在这里无条件 continueRequest 放行回跳 → 浏览器加载 bridge 页时，
+        //   页面脚本拿同一个 state 自己去换票、把它消费掉；插件随后再换 →
+        //   上游 400 `STATE_EXPIRED`「登录会话已过期，请重新扫码」（用户扫码后立即失败）。
+        //   正确做法：**扣住这个回跳不放行**，让 state 只有我们这一次 exchange 消费。
+        //   state 用我们 authorize 时自己生成并塞进二维码的那枚（started.state），
+        //   不信回跳 URL 里的（可能被代理/CDP 改写）。
+        const state = started.state || /[?&]state=([^&#]+)/.exec(u)?.[1] || ""
         found = { code: decodeURIComponent(code), state: decodeURIComponent(state) }
+        // 不 continueRequest：让请求挂起。exchange 成功后 withBrowserSession 会关窗口，
+        // 挂起的请求随之取消；bridge 页永远拿不到 code，state 不会被二次消费。
+        return
       }
       session.call("Fetch.continueRequest", { requestId: params.requestId }).catch(() => {})
     })
@@ -516,7 +526,11 @@ async function captureAuthorize(options) {
     __capture: cap,
     async callback() {
       try {
-        const { code, state } = await cap.wait
+        const { code } = await cap.wait
+        // ⚠ 2026-12-06：state 是一次性消费的（上游实测：同 state 连打两次 exchange，
+        //   第二次即 STATE_EXPIRED）。必须用 authorize() 时自己生成、真正塞进二维码的
+        //   started.state；桥接页 postMessage 回来的 state 可能被代理/CDP 改写或已被消费。
+        const state = started.state
         // code → token。**微信 OAuth 的 accessToken 本身就是 Bearer**，不需要再换 JWT
         // （换 JWT 是给 __Secure-ot_session cookie 链路用的接口，拿 OAuth token 去换会失败）。
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })

@@ -281,3 +281,25 @@ test("第二代链路（只有 JWT，没有 ot_session）→ 走 OAuthRefreshTok
   assert.equal(out.access, fresh)
   assert.equal(out.metadata.kind, "oauth")
 })
+
+// ── 2026-12-06 实测回归：过期 JWT 的终局码必须标 EXPIRED ──────────────────
+//
+// 真凭据过期 72h 后，上游 OAuthRefreshToken 回 SESSION_EXPIRED、OAuthIssueAccessToken
+// 回 VERIFY_USER_FAILED|OAUTH_SESSION_REQUIRED。旧版 issueFailure 只认 NEED_UIN_AND_SKEY /
+// VERIFY_* / 10050000，把这两个新码判成 ISSUE_FAILED → refreshAccount 静默吞掉 →
+// 宿主以为刷新成功、账号不标重登、每请求拿过期 token 撞 401。这就是「一直用不了」。
+for (const fatalCode of ["SESSION_EXPIRED", "INVALID_REFRESH_TOKEN", "TOKEN_EXPIRED", "OAUTH_SESSION_REQUIRED"]) {
+  test(`续期上游回 ${fatalCode} → 抛 signIn=expired（不是静默吞掉）`, async () => {
+    const fetchImpl = fakeFetch(() => ({
+      data: { Response: { Error: { Code: fatalCode, Message: fatalCode } } },
+    }))
+    const old = oauthCreds({ session: "" }) // session 为空 → 走第二代 OAuthRefreshToken 分支
+    await assert.rejects(
+      () => refreshAccount(old, { fetchImpl }),
+      (err) => {
+        assert.equal(err.signIn, "expired", "必须带 signIn 让宿主标记账号需要重登")
+        return true
+      },
+    )
+  })
+}

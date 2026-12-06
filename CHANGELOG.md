@@ -1,3 +1,87 @@
+## 0.4.8 — 2026-12-06
+
+**修掉扫码登录时「the plugin host quit: exit status 1」—— 浏览器页面都起不来**
+
+现象：点扫码登录，浏览器页面根本没启动，GUI 报 `the plugin host quit: exit status 1`。
+日志里是 Bun 的 `error: socket hang up`（node:http 客户端未捕获）。
+
+根因：magpie 的登录流程把全局代理 env 注入插件宿主（日志 `host starts with
+HTTPS_PROXY=http://127.0.0.1:7897 ...`）。登录第一步 `startWechatLogin()` 用的 `httpFetch`
+在有代理 env 时优先走 Bun 全局 fetch 经代理；代理抽风时 socket hang up 没人接 →
+宿主进程退出，后面还没轮到 exchange。
+
+改法：`src/net.mjs` 新增 `directJsonFetch`（node:https 显式 agent 强制直连、返回 fetch
+兼容形状），`wechat.mjs` 的 `startWechatLogin` / `exchangeWechatCode` / `issueAccessToken`
+/ `refreshOAuthToken` 默认 fetchImpl 全部改用它，彻底绕开 Bun fetch 的代理路径
+（代理固化问题见陷阱 #24）。
+
+验证：带 `HTTPS_PROXY=http://127.0.0.1:7897` 实测 `startWechatLogin()` **239ms 成功**
+拿到 appid/state/redirect（修复前会 socket hang up 崩宿主）；`node --test` 227/227、
+`node scripts/check.mjs` 83/83。四处加载点版本统一 0.4.8。
+
+## 0.4.7 — 2026-12-06
+
+**修掉扫码登录报「换 token 失败：登录会话已过期，请重新扫码」**
+
+现象：微信扫码并手机确认后，登录窗口立刻报 `换 token 失败：登录会话已过期，请重新扫码`
+（上游 `STATE_EXPIRED`），反复扫码都失败。
+
+根因（真接口对照实验）：`/oauth/wechat/config` 签发的 `state` **一次性消费，不是时间过期** ——
+同一 state 连打两次 exchange，第二次即 `STATE_EXPIRED`；另一新 state 等 30 秒再打仍有效。
+`wechatScanCdp` 拦到微信回跳（code+state）后**无条件 `Fetch.continueRequest`** 放行，
+浏览器加载 bridge 页时页面脚本拿同一个 state 又换了一次票，把它消费掉；
+插件随后用这个已消费的 state 换 token → `STATE_EXPIRED`。代码注释写的
+「code 只能用一次，别让浏览器发出去」与实际行为正好相反。
+
+改法：
+- 拦截到带 code 的回跳时**不再 continueRequest**（扣住请求，bridge 页拿不到 code），
+  exchange 成功后窗口关闭、挂起请求随之取消；
+- state 强制用 `authorize()` 时自己生成并塞进二维码的 `started.state`，不信回跳 URL 里的
+  （可能被代理/CDP 改写）；
+- `STATE_EXPIRED` 纳入 `FATAL_AUTH_RE`，残余失败也明确标 EXPIRED 而不是当网络错误重试。
+
+验证：`node --test` 227/227、`node scripts/check.mjs` 83/83；修复已同步到装机目录
+与 bun 安装缓存两处实际加载点。上游对照：新 state 首次 exchange → `INTERNAL_ERROR`（假 code，
+state 有效），同 state 第二次 → `STATE_EXPIRED`。
+
+## 0.4.6 — 2026-12-06
+
+**修掉「微信扫码账号过期后一直用不了」：续期终局码被静默吞掉，宿主永远不知道要重登**
+
+现象：微信扫码登录过的账号，隔几天后所有请求失败（`provider test` 报 8s 无响应 / 401），
+账号卡片没有任何「需要重新登录」提示，用户反复扫码也没用，表现就是「插件一直用不了」。
+
+根因（真凭据 + 上游逐接口实测 2026-12-06）：
+
+1. 微信 OAuth 的 accessToken 有效期只有 2 小时（JWT `exp`）。上游 `OAuthRefreshToken`
+   在过期后**永久**回 `SESSION_EXPIRED`（magpie issue #5080 实测 5h/8h/11h 全拒），
+   只能重扫码；`OAuthIssueAccessToken` 只认真正的 `__Secure-ot_session` cookie，
+   拿 OAuth JWT 当 session 换票回 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`。
+2. `wechat.mjs` 的 `issueFailure()` 只认 `NEED_UIN_AND_SKEY` / `VERIFY_*` / `10050000`，
+   **不含 `SESSION_EXPIRED` / `INVALID_REFRESH_TOKEN` / `OAUTH_SESSION_REQUIRED` /
+   `TOKEN_EXPIRED`**，把这四个终局码判成 `ISSUE_FAILED`。
+3. `refreshAccount()` 的 catch 只对 `EXPIRED` 抛带 `signIn:"expired"` 的错误，
+   `ISSUE_FAILED` 一律 `return mergeCreds(original, {})` **静默吞掉** ——
+   宿主以为刷新成功，继续拿过期 token 打 `/assistant/chat` → `code 10050000` → 401，
+   但账号不标重登、界面不提示，形成「一直用不了」。
+
+改法：`issueFailure()` 的 FATAL 判据补上四个终局码（统一为 `FATAL_AUTH_RE`），
+续期一旦拿到这些码就抛 `signIn:"expired"`，宿主据此在账号卡片标「需要重新登录」。
+
+验证（数据均来自本机实测）：
+
+- 修复前：`refreshAccount(真凭据)` 返回旧 creds、无 signIn；`provider test` 只有 401，
+  宿主日志无任何 refresh 错误提示。
+- 修复后：`refreshAccount(真凭据)` 抛 `Error{signIn:"expired"}`，message
+  「登录态已失效（SESSION_EXPIRED）。请重新扫码登录」；`magpie provider test orcaterm`
+  日志出现 `auth.refresh: 登录态已失效（SESSION_EXPIRED）。请重新扫码登录`。
+- `node --test` 227/227（新增 4 条终局码回归测试），`node scripts/check.mjs` 全绿。
+
+> 注意：这是**凭据生命周期**问题，不是协议适配 bug。上游既然在 token 过期后拒绝一切续期，
+> 唯一正确的产品行为就是**尽早、明确地要求重扫码**，而不是静默重试。真要「不重扫」，
+> 只有两条路：① 宿主定时保活（magpie ≥0.1.2858 已内置，账号闲置 2h 内会用掉 refresh）；
+> ② 改用控制台 `uin`+`skey` 链路（有效期数天，但权限面是整个腾讯云控制台）。
+
 ## 0.4.5 — 2026-12-02
 
 **额度卡片改为「免费」，并修掉一个会让插件宿主崩溃的路径**

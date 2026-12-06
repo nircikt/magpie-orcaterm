@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.5` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.8` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -251,9 +251,11 @@ magpie 宿主进程带着 `HTTPS_PROXY` 起来时，**Bun 会在启动阶段就�
 `node:https` 不读那几个代理变量，并且**显式传 agent**（Node ≥24 在 `NODE_USE_ENV_PROXY=1` 时
 默认 agent 也会吃 env 代理）—— 两套运行时下都能强制直连。
 
-排查用的调试变量（不影响业务）：`ORCATERM_DEBUG_FILE=<路径>` 会把每次上游请求的
-URL / 头名 / 重试次数追加写进该文件，用于定位「间歇性连接被重置」这类只有宿主环境
-能复现的问题。
+排查用的调试变量（不影响业务）：
+- `ORCATERM_DEBUG_FILE=<路径>`：把每次上游请求的 URL / 头名 / 重试次数追加写进该文件，
+  用于定位「间歇性连接被重置」这类只有宿主环境能复现的问题。
+- `ORCATERM_LOGIN_DEBUG_FILE=<路径>`：登录换票失败时记录上游返回码与 state/code 前 8 字符
+  （不留全值）；未设置时写到系统临时目录的 `orcaterm-login-debug.log`。
 
 ---
 

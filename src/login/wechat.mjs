@@ -1,4 +1,4 @@
-import { httpFetch } from "../net.mjs"
+import { directJsonFetch } from "../net.mjs"
 // OrcaTerm 的 OAuth 细节 —— 扫码入口、token 换取、续期、JWT 读法。
 //
 // ═══ 三代凭证，按可靠性递减 ═══════════════════════════════════════════
@@ -157,7 +157,7 @@ export async function issueAccessToken({
   //   发去 orcaterm.ai 会 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`
   //   （2026-12-01 实测，就是这一步让「扫码成功但换不出 JWT」）。
   base = OAUTH_BASE_LEGACY,
-  fetchImpl = httpFetch,
+  fetchImpl = directJsonFetch,
   timeoutMs = 20_000,
   now = Date.now,
 } = {}) {
@@ -230,7 +230,7 @@ export async function issueAccessToken({
  * @param {object} [opts]
  * @returns {Promise<{ accessToken: string, expiresAt: number }>}
  */
-export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now } = {}) {
+export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetchImpl = directJsonFetch, timeoutMs = 15_000, now = Date.now } = {}) {
   const current = String(token ?? "").trim()
   if (!current) throw new LoginError("BAD_SESSION", "没有可续期的 token。")
 
@@ -269,7 +269,7 @@ export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetch
  *
  * @param {{ base?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} [opts]
  */
-export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 20_000 } = {}) {
+export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = directJsonFetch, timeoutMs = 20_000 } = {}) {
   const origin = String(base).replace(/\/+$/, "")
   let res
   try {
@@ -319,7 +319,7 @@ export async function exchangeWechatCode({
   code,
   state,
   base = OAUTH_BASE_LEGACY,
-  fetchImpl = httpFetch,
+  fetchImpl = directJsonFetch,
   timeoutMs = 20_000,
   now = Date.now,
 }) {
@@ -341,6 +341,23 @@ export async function exchangeWechatCode({
   const json = safeJson(text)
   const d = json?.data
   if (!d || Number(json?.code ?? 0) !== 0 || !d.accessToken) {
+    // 诊断：登录失败时把「上游返回码 + state/code 前缀」写到固定文件。
+    // 2026-12-06：magpie 已启动，运行时 env 注入不到插件宿主，所以写死路径 + 环境变量兜底。
+    // 凭据纪律：code/state 都是一次性短命值，只写前 8 字符，绝不落全值。
+    const dbg =
+      process.env.ORCATERM_LOGIN_DEBUG_FILE ||
+      `${process.env.TEMP || process.env.TMPDIR || "."}/orcaterm-login-debug.log`
+    try {
+      const { appendFileSync } = await import("node:fs")
+      appendFileSync(
+        dbg,
+        `[${new Date().toISOString()}] exchange FAIL http=${res?.status ?? 0} ` +
+          `code=${String(json?.code ?? "")} msg=${String(json?.message ?? "").slice(0, 120)} ` +
+          `statePrefix=${String(state ?? "").slice(0, 8)} codePrefix=${c.slice(0, 8)}\n`,
+      )
+    } catch {
+      /* 诊断失败不影响业务 */
+    }
     throw issueFailure(String(json?.message ?? text.slice(0, 160) ?? "微信登录失败"))
   }
   const token = String(d.accessToken)
@@ -600,9 +617,30 @@ function capturePageHtml({ appid, redirectUri, state, bridgeOrigin }) {
  * @param {string} message
  * @returns {LoginError}
  */
+/**
+ * 上游明确表示「这组凭据已被永久拒绝、再试也没用」的码。
+ *
+ * 2026-12-06 实测（真凭据过期 72h 后逐码打 OAuthRefreshToken / OAuthIssueAccessToken）：
+ *   · SESSION_EXPIRED        —— 微信 OAuth token 过期后的终局；上游 5h/8h/11h 后一律回这个
+ *                              （magpie issue #5080 同结论），不可恢复，只能重扫码。
+ *   · INVALID_REFRESH_TOKEN  —— refresh 值不是上游认的那枚（旧链路把 accessToken 当 refresh 存，
+ *                              上游不认）。同样是终局，不是网络抖动。
+ *   · OAUTH_SESSION_REQUIRED —— 换票时 cookie 里没有有效的 __Secure-ot_session。
+ *   · TOKEN_EXPIRED          —— 换票/续期签名过期。
+ *   · VERIFY_* / NEED_UIN_AND_SKEY / 10050000 —— 原有判据。
+ *
+ * ⚠ 为什么必须把这些归到 EXPIRED 而不是 ISSUE_FAILED：
+ *   refreshAccount() 的 catch 只对 EXPIRED 抛带 signIn:"expired" 的错误，其余一律
+ *   `return mergeCreds(original, {})` 静默吞掉。归错类 = 宿主以为「刷新成功」，
+ *   继续拿过期 token 打 /assistant/chat → 每请求 401 / 空回复，账号卡片却不提示重登 ——
+ *   这就是「插件一直用不了」的真实机制（2026-12-06 定位）。
+ */
+const FATAL_AUTH_RE =
+  /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000|SESSION_EXPIRED|INVALID_REFRESH_TOKEN|OAUTH_SESSION_REQUIRED|TOKEN_EXPIRED|STATE_EXPIRED/i
+
 function issueFailure(message) {
   const msg = String(message ?? "")
-  if (/NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000/i.test(msg)) {
+  if (FATAL_AUTH_RE.test(msg)) {
     return new LoginError(
       "EXPIRED",
       `登录态已失效（${msg.slice(0, 120)}）。请重新扫码登录；控制台 cookie 也可以粘贴使用（权限面更大）。`,

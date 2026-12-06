@@ -129,6 +129,29 @@ export function directPost(url, opts = {}) {
 }
 
 /**
+ * fetch 形状的 node:https 直连客户端 —— 登录/换票专用。
+ *
+ * 2026-12-06 实测：magpie 的登录流程会把全局代理 env 注入插件宿主
+ * （`host starts with HTTPS_PROXY=...`），此时 httpFetch 优先走 Bun 全局 fetch 经代理，
+ * 代理抽风时 socket hang up 未被捕获 → 宿主 exit 1，浏览器页面都起不来。
+ * 登录接口（oauth/wechat/config、exchange、OAuthIssueAccessToken）都是小 JSON 请求，
+ * 用 node:https 显式 agent 强制直连最稳，且不受 Bun fetch 代理固化影响（陷阱 #24）。
+ *
+ * 返回 fetch 兼容的最小对象：ok / status / headers.get / text() / json()。
+ */
+export function directJsonFetch(input, init = {}) {
+  const url = typeof input === "string" || input instanceof URL ? input : input?.url
+  if (!url) return Promise.reject(new Error("directJsonFetch: 缺少 URL"))
+  const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
+  return directRequest(method, url, {
+    headers: init?.headers,
+    body: init?.body ?? null,
+    signal: init?.signal,
+    timeoutMs: Number(init?.timeoutMs) > 0 ? Number(init.timeoutMs) : 20_000,
+  })
+}
+
+/**
  * node:https/http 直连的 GET —— /models 探测、gatewayStatus 等非补全请求使用。
  *
  * 为什么探测也要走这条链路：localGatewayEnabled() 的探测与 gatewayStatus() 之前
