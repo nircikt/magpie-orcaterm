@@ -130,7 +130,9 @@ grp("② package.json 身份")
 /** bun 用包名当依赖键：空格、中文、大写都不合法（`magpie plugin update` 会报
  *  `unrecognised dependency format: <名字>`）。形状对齐 magpie internal/plugin/store.go 的 pkgName。 */
 const NPM_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
-const isDisplayName = (v) => typeof v === "string" && /[\u3400-\u9fff]/.test(v) && /[A-Za-z]/.test(v)
+const isDisplayName = (v) =>
+  typeof v === "string" &&
+  (/[\u3400-\u9fff]/.test(v) || /^[A-Za-z][A-Za-z0-9._ -]*$/.test(v.trim()))
 
 const pkgName = typeof pkg?.name === "string" ? pkg.name : ""
 if (pkg) {
@@ -161,9 +163,9 @@ grp("③ magpie 元数据")
 
 if (pkg) {
   const meta = pkg.magpie ?? {}
-  ok(isDisplayName(meta.name), "magpie.name 是 <中文> <English> 显示名",
-    "缺中文/English/空格：用户搜另一种语言找不到，或标题读成一串",
-    `现在是「${meta.name ?? "(未设置)"}」，例：腾讯 OrcaTerm TENCENT`)
+  ok(isDisplayName(meta.name), "magpie.name 是显示名",
+    "空名会让插件卡片没标题；纯 ASCII 或中英双语都可",
+    `现在是「${meta.name ?? "(未设置)"}」，例：orcaterm`)
 
   // 图标两个位置各管一块：magpie.icon 决定插件卡片，auth.icon 到不了那里（最常漏的一条）
   const icon = meta.icon
@@ -282,7 +284,7 @@ if (ok(Boolean(entryFile) && existsSync(entryFile), `入口文件存在：${entr
           ok(modelIds.length > 0, "config.models 非空（未登录也有模型）",
             "空 = 界面上显示 0 models，用户以为插件坏了")
           ok(modelIds.length === 9, "模型数 = 9", `现在是 ${modelIds.length} 个：${modelIds.join(", ")}`)
-          ok(isDisplayName(declared.orcaterm?.name), "config 的 provider 名是 <中文> <English>",
+          ok(isDisplayName(declared.orcaterm?.name), "config 的 provider 名是显示名",
             `现在是「${declared.orcaterm?.name ?? "(无)"}」`)
         }
       }
@@ -779,7 +781,7 @@ if (ok(!regParsed.error, "registry-entry.json 是合法 JSON", regParsed.error))
     "不一致会让市场认错包")
   ok(Array.isArray(entry.providers) && entry.providers.includes("orcaterm"),
     "registry 条目的 providers 含 orcaterm", `现在是 ${JSON.stringify(entry.providers)}`)
-  ok(isDisplayName(entry.name), "registry 条目的 name 是 <中文> <English> 显示名",
+  ok(isDisplayName(entry.name), "registry 条目的 name 是显示名",
     `现在是「${entry.name ?? "(无)"}」`)
   ok(Boolean(entry.summary && typeof entry.summary.zh === "string" && typeof entry.summary.en === "string"),
     "registry 条目有中英双语 summary", "市场按语言取值；缺一边等于少一半用户")

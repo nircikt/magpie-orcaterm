@@ -1,3 +1,15 @@
+## 0.4.10 — 2026-12-07
+
+**插件改名为 `orcaterm`**（曾用显示名「腾讯 OrcaTerm TENCENT」，应用户要求）
+
+- magpie 卡片标题、市场条目（registry-entry.json）、运行时 `PROVIDER_NAME` 统一改为 `orcaterm`；
+  包名保持 `magpie-orcaterm`，provider id 保持 `orcaterm` —— 已有账号、路由组、模型配置无缝沿用。
+- 同步清理旧账号链接：package.json 的 repository / bugs / homepage 与 README 的安装命令
+  从 `cat-clash` 改为 `nircikt`。
+- 自检放宽：`isDisplayName` 接受纯 ASCII 显示名（原强制 `<中文> <English>`），测试断言同步更新。
+
+验证：`node --test` 231/231、`node scripts/check.mjs` 82/82（本节补上后应为 83/83）。
+
 ## 0.4.9 — 2026-12-06
 
 **修掉「给任务只回一句就自动结束」—— 上游的 ask / review 信封被原样当 JSON 吐出去**

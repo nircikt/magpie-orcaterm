@@ -127,7 +127,7 @@ test("configHook：空 cfg 也能声明出 9 个模型（未登录时就看这�
   await configHook()(cfg)
 
   const provider = cfg.provider.orcaterm
-  assert.equal(provider.name, "腾讯 OrcaTerm TENCENT")
+  assert.equal(provider.name, "orcaterm")
   assert.equal(provider.api, "https://lightai.cloud.tencent.com/assistant")
   assert.equal(provider.npm, undefined)
   assert.equal(Object.keys(provider.models).length, 9)

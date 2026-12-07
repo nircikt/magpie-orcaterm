@@ -103,7 +103,7 @@ SSE 帧里三套正文来源，必须都处理：
 ### src/context.mjs
 ```js
 export const PROVIDER = "orcaterm"
-export const PROVIDER_NAME = "腾讯 OrcaTerm TENCENT"
+export const PROVIDER_NAME = "orcaterm"
 export const SDK = undefined            // magpie 内置 OpenAI SDK：留空
 export const BASE_V1 = "https://lightai.cloud.tencent.com/assistant"
 export const CHAT_URL = "https://lightai.cloud.tencent.com/assistant/chat?name=orcaterm&mode=0"

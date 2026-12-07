@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.9` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.10` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -34,9 +34,9 @@
 
 | provider | 插件 | 安装 |
 |---|---|---|
-| `lighthouse` | [magpie-lighthouse](https://github.com/cat-clash/magpie-lighthouse) · 腾讯云 Lighthouse AI（轻量应用服务器） | `magpie plugin add github:cat-clash/magpie-lighthouse` |
-| `cvm` | [magpie-cvm](https://github.com/cat-clash/magpie-cvm) · 腾讯云 CVM AI（云服务器） | `magpie plugin add github:cat-clash/magpie-cvm` |
-| `ssl` | [magpie-ssl](https://github.com/cat-clash/magpie-ssl) · 腾讯云 SSL 证书 AI | `magpie plugin add github:cat-clash/magpie-ssl` |
+| `lighthouse` | [magpie-lighthouse](https://github.com/nircikt/magpie-lighthouse) · 腾讯云 Lighthouse AI（轻量应用服务器） | `magpie plugin add github:nircikt/magpie-lighthouse` |
+| `cvm` | [magpie-cvm](https://github.com/nircikt/magpie-cvm) · 腾讯云 CVM AI（云服务器） | `magpie plugin add github:nircikt/magpie-cvm` |
+| `ssl` | [magpie-ssl](https://github.com/nircikt/magpie-ssl) · 腾讯云 SSL 证书 AI | `magpie plugin add github:nircikt/magpie-ssl` |
 
 > 额度是**账号级单池**：装四个不会让额度翻倍；但某一条撞限流（10 次/分）时，换另一个 provider 发能立刻继续。
 
@@ -75,7 +75,7 @@
 ## 3. 安装与登录（四种方式，默认走最安全的那条）
 
 ```bash
-magpie plugin add github:cat-clash/magpie-orcaterm   # 从 GitHub 安装
+magpie plugin add github:nircikt/magpie-orcaterm   # 从 GitHub 安装
 magpie plugin login orcaterm             # 选任意一种登录方式
 magpie provider on orcaterm              # ← 必须在 login 之后
 magpie provider test orcaterm            # 出字验证
