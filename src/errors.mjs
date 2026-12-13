@@ -14,8 +14,47 @@
 const AUTH_TOKENS =
   /NEED_UIN_AND_SKEY|VERIFY_SKEY_UIN_FAILED|VERIFY_LOGIN_FAILED|VERIFY_USER_FAILED|NOT_LOGIN|LOGIN_EXPIRED|UNAUTHORIZED/i
 
+/**
+ * 「票据无效/过期」类终局码只在**非限流**上下文里算鉴权失败。
+ * 429 信封里的 invalid/expired 说的是 rate-limit ticket / 上游网关窗口，
+ * 把它标成 sign_in_expired 会让宿主把还能用的账号踢下线。
+ * 判据集中在 isAuthFailure 一处，loader / HTTP200 envelope 共用，避免口径漂移。
+ */
+
 /** 登录失效的专用 code（部分接口用它，不带特征串）。 */
 const AUTH_CODE = 10050000
+
+/**
+ * 终局认证码：真凭据过期后 OAuthRefreshToken / OAuthIssueAccessToken 的稳定返回。
+ * 只在**非限流**上下文里算鉴权失败：429 信封里的 invalid/expired 说的是 rate-limit ticket /
+ * 网关窗口，把还能用的账号标成 sign_in_expired 会把账号踢下线。
+ * 用精确 token 边界（前后非字母数字下划线），避免把 429 / rate limit 误标成 expired。
+ */
+const TERMINAL_AUTH_CODES = new Set([
+  "SESSION_EXPIRED",
+  "INVALID_REFRESH_TOKEN",
+  "OAUTH_SESSION_REQUIRED",
+  "TOKEN_EXPIRED",
+])
+const TERMINAL_AUTH_RE = /(?:^|[^A-Za-z0-9_])(SESSION_EXPIRED|INVALID_REFRESH_TOKEN|OAUTH_SESSION_REQUIRED|TOKEN_EXPIRED)(?=$|[^A-Za-z0-9_])/gi
+
+/**
+ * 终局认证码判定（大小写不敏感，认 code / message / URL / JSON 文本里的码）。
+ * 导出给 loader / HTTP200 envelope 共用，杜绝三处各写正则造成口径漂移（AC4/AN1）。
+ */
+export function isAuthCode(payload) {
+  const f = normalize(payload)
+  if (Number(f.httpStatus) === 429 || Number(f.code) === 429) return false
+  if (RATE_TOKENS.test(f.combined)) return false
+  if (Number(f.code) === AUTH_CODE) return true
+  if (AUTH_TOKENS.test(f.combined)) return true
+  TERMINAL_AUTH_RE.lastIndex = 0
+  let m
+  while ((m = TERMINAL_AUTH_RE.exec(f.combined))) {
+    if (TERMINAL_AUTH_CODES.has(m[1].toUpperCase())) return true
+  }
+  return false
+}
 
 /**
  * 限流 / 额度耗尽的特征串。
@@ -156,11 +195,12 @@ export function isRateLimit(payload) {
   return RATE_TOKENS.test(f.combined)
 }
 
-/** 登录态失效：`NEED_UIN_AND_SKEY` / `VERIFY_*_FAILED` / `code 10050000`。 */
+/** 登录态失效：旧特征串 / code 10050000 / 四个终局认证码（统一走 isAuthCode）。 */
 export function isAuthFailure(payload) {
-  const f = normalize(payload)
-  if (Number(f.code) === AUTH_CODE) return true
-  return AUTH_TOKENS.test(f.combined)
+  // 限流优先：429 错误体里的 invalid / expired 是限流窗口/票据文案，
+  // 不是账号登录失效。必须先保住 429，再判鉴权码（避免宿主误标 sign-in expired）。
+  if (isRateLimit(payload)) return false
+  return isAuthCode(payload)
 }
 
 /**

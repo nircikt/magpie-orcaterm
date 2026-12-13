@@ -1,6 +1,6 @@
 {
   "name": "magpie-orcaterm",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "magpie / OpenCode provider plugin for Tencent Cloud OrcaTerm (遨驰终端): OpenAI-compatible reverse proxy over the OrcaTerm AI assistant, with WeChat QR / console-cookie sign-in, 9 selectable models, SSE translation, 429-envelope handling and hunyuan_ai quota reporting.",
   "type": "module",
   "main": "./index.mjs",
@@ -10,9 +10,13 @@
     "src",
     "README.md",
     "CHANGELOG.md",
+    "SPEC.md",
+    "INTEGRATION.md",
     "LICENSE",
     "registry-entry.json",
-    "scripts"
+    "scripts",
+    "tests",
+    ".github"
   ],
   "keywords": [
     "magpie",
@@ -30,6 +34,7 @@
   "scripts": {
     "test": "node --test --test-force-exit",
     "check": "node scripts/check.mjs",
+    "verify-release": "node scripts/verify-release.mjs",
     "probe": "node scripts/probe.mjs"
   },
   "magpie": {

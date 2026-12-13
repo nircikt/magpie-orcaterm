@@ -855,6 +855,29 @@ for (const r of results) {
 const fails = results.filter((r) => r.level === "fail")
 const warns = results.filter((r) => r.level === "warn")
 const passes = results.filter((r) => r.level === "pass")
+
+// 交付前编码扫描：U+FFFD 说明源码/文档已经被替换字符污染；C0（除 \t\n\r）说明混进了控制字符。
+// 放在汇总前，让这两项也算进「通过/失败」而不是只写日志。
+grp("⑧ 编码完整性")
+const SOURCE_EXT = /\.(mjs|js|json|md|yml|yaml|html|css)$/i
+const ALL_FILES = walk(ROOT)
+let encodingBad = 0
+for (const p of ALL_FILES) {
+  if (!SOURCE_EXT.test(p)) continue
+  const text = readText(p)
+  if (text === null) continue
+  const bad = []
+  if (text.includes("\uFFFD")) bad.push("U+FFFD 替换字符")
+  const c0 = [...text].find((ch) => {
+    const c = ch.charCodeAt(0)
+    return c < 0x20 && ch !== "\t" && ch !== "\n" && ch !== "\r"
+  })
+  if (c0) bad.push(`C0 控制字符 U+${c0.charCodeAt(0).toString(16).toUpperCase()}`)
+  ok(bad.length === 0, `编码干净 · ${rel(p)}`, bad.join(" / "), "从 git HEAD 或备份恢复，别手工改坏字节")
+  if (bad.length) encodingBad += 1
+}
+if (encodingBad === 0) ok(true, "全部源码/文档无替换字符与 C0 控制字符", `扫描 ${ALL_FILES.filter((p) => SOURCE_EXT.test(p)).length} 个文件`)
+
 console.log(`\n  通过 ${passes.length} · 警告 ${warns.length} · 失败 ${fails.length}\n`)
 
 // 这个脚本只能查「能查的那部分」。剩下几件事它看不见，漏了照样出事 —— 而且通常不报错。

@@ -120,15 +120,24 @@ export function readTokenClaims(token) {
 }
 
 /**
- * 看起来像不像一枚 JWT（`eyJ…` 三段式）。
+ * 看起来像不像一枚 JWT。
  *
- * 用途：凭据分流。控制台 cookie 串永远不以 `eyJ` 开头，所以形状足够判。
+ * 只做「形状 + 可 decode + exp 为数字」的识别，不验签。凭据分流里用它把 JWT
+ * 从 `__Secure-ot_session` 候选中排除：二代账号的 refresh 与 access 都是 JWT，
+ * 误判会先打 OAuthIssueAccessToken（需要 ot_session）而不是 OAuthRefreshToken。
  *
  * @param {unknown} s
  * @returns {boolean}
  */
 export function looksLikeAccessToken(s) {
-  return /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/.test(String(s ?? "").trim())
+  const token = String(s ?? "").trim()
+  if (!/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return false
+  try {
+    const claims = readTokenClaims(token)
+    return Number.isFinite(Number(claims.raw?.exp)) && Number(claims.raw?.exp) > 0
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -635,7 +644,7 @@ function capturePageHtml({ appid, redirectUri, state, bridgeOrigin }) {
  *   继续拿过期 token 打 /assistant/chat → 每请求 401 / 空回复，账号卡片却不提示重登 ——
  *   这就是「插件一直用不了」的真实机制（2026-12-06 定位）。
  */
-const FATAL_AUTH_RE =
+export const FATAL_AUTH_RE =
   /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000|SESSION_EXPIRED|INVALID_REFRESH_TOKEN|OAUTH_SESSION_REQUIRED|TOKEN_EXPIRED|STATE_EXPIRED/i
 
 function issueFailure(message) {

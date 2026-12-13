@@ -65,7 +65,7 @@ import {
 } from "../context.mjs"
 import { toUpstreamBody, trimTranscript } from "../body.mjs"
 import { collectCompletion, translateSse } from "../wire.mjs"
-import { classifyUpstream, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
+import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
 import { csrfCode } from "../login/cookie.mjs"
@@ -76,8 +76,40 @@ const UPSTREAM_REFERER = `${UPSTREAM_ORIGIN}/terminal`
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-/** 429 冷却：打满后罚 60 秒（= 上游一分钟窗口） */
+/** 429 冷却兜底：上游权威 Retry-After 优先；拿不到才罚 60 秒（= 上游一分钟窗口） */
 const PENALTY_MS = 60_000
+
+/**
+ * 从 HTTP 响应头 / 429 错误体里取上游权威的 Retry-After（秒）。
+ * 支持整数秒与 HTTP-date；非法/缺失一律回退 60s。措辞只说「上游限流」，
+ * 不提网关 failRate，避免把 429 放大成网关级重试。
+ */
+export function retryAfterSecOf(response, text) {
+  let raw = ""
+  try {
+    raw = String(response?.headers?.get?.("retry-after") ?? "")
+  } catch {
+    raw = ""
+  }
+  if (!raw && text) {
+    const parsed = safeCall(() => parseUpstreamText(text))
+    if (parsed && typeof parsed === "object") {
+      raw = String(parsed["retry-after"] ?? parsed.retryAfter ?? parsed.retry_after ?? "")
+    }
+  }
+  raw = raw.trim()
+  if (/^\d+$/.test(raw)) {
+    const n = Number(raw)
+    if (Number.isFinite(n) && n > 0) return n
+  } else if (raw) {
+    const at = Date.parse(raw)
+    if (Number.isFinite(at)) {
+      const sec = Math.ceil((at - Date.now()) / 1000)
+      if (sec > 0) return sec
+    }
+  }
+  return PENALTY_MS / 1000
+}
 
 /**
  * 通知宿主「该重新登录了」，与 401 分支成对出现。
@@ -433,20 +465,23 @@ function messageOf(info, text) {
  * 上游错误 → OpenAI 错误响应。**分流表的实现就在这里**。
  *
  * @param {string} text 上游响应体原文
- * @param {{ httpStatus?: number, onRateLimit?: () => void }} [hint]
+ * @param {{ httpStatus?: number, onRateLimit?: () => void, retryAfterSec?: number,
+ *           retryHint?: boolean }} [hint]
  */
 export function failureResponse(text, hint = {}) {
-  const { httpStatus = 0, onRateLimit } = hint
+  const { httpStatus = 0, onRateLimit, retryAfterSec, retryHint } = hint
   const payload = parseUpstreamText(text)
   const structured = payload !== null && typeof payload === "object"
 
+  // 终局认证码与旧特征串共用一个判定：HTTP200 信封在这里就能命中，不靠 classifyUpstream 的兜底。
+  // 429 优先：限流体里的 invalid/expired 是窗口票据文案，不是账号登录失效，绝不标 expired。
   const limited = safeCall(() => isRateLimit(payload), false) === true
-  const authFailed = safeCall(() => isAuthFailure(payload), false) === true
+  const authFailed = !limited && (
+    safeCall(() => isAuthCode(payload), false) === true ||
+    safeCall(() => isAuthFailure(payload), false) === true
+  )
   const info = safeCall(() => classifyUpstream(payload), undefined) ?? {}
 
-  // 判定顺序跟 errors.mjs 的 classifyUpstream 一致：**先登录、再限流**。
-  // 顺序反过来会把「凭据被拒」误判成限流并罚 60 秒冷却 —— 这个号明明是要重登，
-  // 却被挂着等一分钟，而且 429 会让宿主去换下一个号，掩盖真正的登录问题。
   if (authFailed) {
     return errorResponse(401, messageOf(info, text), {
       code: "sign_in_expired",
@@ -458,10 +493,15 @@ export function failureResponse(text, hint = {}) {
   if (limited) {
     // 打满 = 200 + {"code":429}（SPEC §3）。先罚这个账号的 pacer，再回 429 + Retry-After
     if (typeof onRateLimit === "function") safeCall(onRateLimit)
-    return errorResponse(429, messageOf(info, text), {
+    // 措辞只说「上游限流」，按上游权威 Retry-After 透传；不提网关 failRate，
+    // 免得 magpie/网关把它当指数重试放大器。
+    const message = retryHint
+      ? "OrcaTerm: 上游限流（rate limit），请按 Retry-After 后再试；这不是余额不足或网关级放大器信号。"
+      : messageOf(info, text)
+    return errorResponse(429, message, {
       code: "rate_limited",
       type: "rate_limit_error",
-      retryAfterSec: PENALTY_MS / 1000,
+      retryAfterSec: retryAfterSec ?? PENALTY_MS / 1000,
     })
   }
 
@@ -725,13 +765,10 @@ async function handleChat(args, creds, state) {
     /csrfCode=[^&]*/,
     `csrfCode=${cred.kind === "cookie" ? csrfCode(cred.skey) : ""}`,
   )
-  // ⚠ 连接级错误重试一次。实测（2026-11-30）：同一份凭据、同一个请求体，
-  //   直连连打 10 次全 200；但 magpie 里 `provider test` 会间歇报
-  //   `ECONNRESET: The socket connection was closed unexpectedly`。
-  //   这类错误发生在**上游还没吐任何字节**之前，重试一次是安全且幂等的
-  //   （不是在重放一次已经产生计费/副作用的对话）。
-  //   只重试网络层错误，不重试 HTTP 状态码 —— 429/401 必须原样交给宿主分流。
+  // GET /models 等计费 POST 之外已核实的只读路才允许连接级自动重试；
+  // chat POST 一律关重试（保守策略），避免重发产生双倍计费/副作用。
   const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
+  void RETRYABLE // 保留给将来只读 GET 出口复用；chat POST 路径绝不进入重试分支
   const debugLog = (line) => {
     const f = process.env.ORCATERM_DEBUG_FILE
     if (!f) return
@@ -739,6 +776,7 @@ async function handleChat(args, creds, state) {
       appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
     } catch { /* 调试日志失败不影响业务 */ }
   }
+  const MAX_FETCH_ATTEMPTS = 1 // chat POST：绝不连接级自动重试
   for (let attempt = 1; ; attempt++) {
     try {
       if (process.env.ORCATERM_DEBUG_FILE) {
@@ -764,12 +802,8 @@ async function handleChat(args, creds, state) {
         return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
       }
       debugLog(`fetch threw attempt=${attempt} name=${err?.name} msg=${String(err?.message ?? err).slice(0, 300)}`)
-      if (attempt < 3 && RETRYABLE.test(String(err?.message ?? err))) {
-        // 参考 dsh-proxy 的退避（600 * 2^attempt）；幅度更小，因为这类 reset 是「当前连接作废」
-        await new Promise((r) => setTimeout(r, Math.min(1500, 250 * 2 ** (attempt - 1))))
-        continue
-      }
-      return errorResponse(502, redactUrl(`连接 OrcaTerm 失败（attempt=${attempt}/3 · build=r3）：${err?.message ?? err}`), {
+      // chat POST 不重试：任何网络错误都直接 502，把决定权交回宿主/用户。
+      return errorResponse(502, redactUrl(`连接 OrcaTerm 失败（attempt=${attempt}/${MAX_FETCH_ATTEMPTS} · build=r4）：${err?.message ?? err}`), {
         code: "upstream_unreachable",
       })
     }
@@ -785,6 +819,8 @@ async function handleChat(args, creds, state) {
     return failureResponse(text, {
       httpStatus: Number(res.status) || 0,
       onRateLimit: () => penalize(state, cred),
+      retryAfterSec: retryAfterSecOf(res, text),
+      retryHint: Number(res.status) === 429,
     })
   }
 
@@ -805,7 +841,7 @@ async function handleChat(args, creds, state) {
     if (payload && typeof payload === "object" && Array.isArray(payload.choices)) {
       return jsonResponse(200, payload, bridgeHeaders(prepared.bridge, actionOf(text)))
     }
-    return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit })
+    return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit, retryAfterSec: retryAfterSecOf(res, text) })
   }
 
   if (kind === "html") {
@@ -813,12 +849,13 @@ async function handleChat(args, creds, state) {
     return failureResponse(text, {
       httpStatus: 0,
       onRateLimit,
+      retryAfterSec: retryAfterSecOf(res, text),
     })
   }
 
   if (kind !== "sse") {
     const text = await drainText(peeked)
-    return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit })
+    return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit, retryAfterSec: retryAfterSecOf(res, text) })
   }
 
   // 意图头：上游可能用响应头 `x-orcaterm-action` 直接告知（ask=反问 / review / done），
@@ -866,11 +903,12 @@ async function handleChat(args, creds, state) {
     const status = Number(err?.statusCode)
     if (Number.isFinite(status) && status !== 502 && status >= 400 && status <= 599) {
       const signIn = err?.signIn === "expired" ? "expired" : undefined
+      const status429 = status === 429
       return errorResponse(status, redactUrl(String(err?.message ?? err)), {
-        code: status === 429 ? "rate_limited" : signIn ? "sign_in_expired" : "upstream_error",
+        code: status429 ? "rate_limited" : signIn ? "sign_in_expired" : "upstream_error",
         type: typeof err?.type === "string" ? err.type : undefined,
         signIn,
-        ...(status === 429 ? { retryAfterSec: PENALTY_MS / 1000 } : {}),
+        ...(status429 ? { retryAfterSec: retryAfterSecOf(res, "") } : {}),
       })
     }
     return errorResponse(502, redactUrl(`聚合上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })

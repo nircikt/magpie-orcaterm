@@ -8,7 +8,7 @@
 //   被上游在 5 秒后断连（ECONNRESET）的正是并发中的那个；改成 1 后连测 6 次全过。
 //                  节流（loader 的 pacer）。并发开大只会让同一个号更快撞 429，
 //                  两个并发已经是「一个在等 6 秒窗口、另一个刚拿到锁」的极限。
-//   refreshLead    距到期多久开始调 refresh（默认 30 分钟；可用 ORCATERM_REFRESH_LEAD_MS 覆盖）
+//   refreshLead    距到期多久开始调 refresh（默认 10 分钟；可用 ORCATERM_REFRESH_LEAD_MS 覆盖）
 //
 // ⚠⚠ 「主动续期」的正确落点就是**这个字段**，不是在 loader 里偷偷续：
 //   magpie 的契约是「宿主看 refreshLead，到点自己调 auth.refresh，并把返回的
@@ -29,8 +29,8 @@ import { refreshHook } from "./hooks/refresh.mjs"
 import { loaderHook } from "./hooks/loader.mjs"
 import { usageHook } from "./hooks/usage.mjs"
 
-/** 默认提前 30 分钟续期（SPEC：token 生命期 2 小时） */
-export const REFRESH_LEAD_MS = 30 * 60_000
+/** 默认提前 10 分钟续期（SPEC：token 生命期 2 小时） */
+export const REFRESH_LEAD_MS = 10 * 60_000
 
 /** JWT 生命期 2 小时 —— 只用来算 clamp 上限，不参与业务判断 */
 export const ACCESS_TOKEN_TTL_MS = 2 * 60 * 60_000
@@ -40,14 +40,14 @@ export const ACCESS_TOKEN_TTL_MS = 2 * 60 * 60_000
  *
  * 为什么必须 clamp：lead 一旦逼近 token 生命期，账号从登录那刻起就「永远该刷新」，
  * 宿主会陷入连续刷新循环 —— 那正好是「每请求刷一次撞风控」的另一个版本。
- * 默认 30 分钟、用户设 10 分钟都在界内；设成 3 小时会被压回 40 分钟。
+ * 默认 10 分钟、用户设 20 分钟都在界内；设成 3 小时会被压回 40 分钟。
  */
 export const REFRESH_LEAD_CAP_MS = Math.min(Math.floor(ACCESS_TOKEN_TTL_MS / 3), 40 * 60_000)
 
 /**
  * 解析宿主该提前多久调续期。
  *
- * 优先级：`ORCATERM_REFRESH_LEAD_MS`（正整数才生效） → 默认 30 分钟。结果 clamp 到上限。
+ * 优先级：`ORCATERM_REFRESH_LEAD_MS`（正整数才生效） → 默认 10 分钟。结果 clamp 到上限。
  *
  * @param {{ raw?: unknown, fallback?: number, cap?: number }} [options]
  * @returns {number}

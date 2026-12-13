@@ -239,7 +239,16 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
       video: false,
       pdf: false,
     }, "五个模态键必须写全，漏一个等于「厂商未表态」")
-    assert.deepEqual(m.capabilities.output, { text: true })
+    assert.deepEqual(
+      m.capabilities.output,
+      { text: true, image: false, audio: false, video: false, pdf: false },
+      "输出模态同样五个键写全：漏一个等于「厂商未表态」",
+    )
+    // 免费档：厂商产品标签写明的 Free（不是 rate===0 的推断），也不许编造 variants/rate/cost
+    assert.equal(m.free, true, `${name} 是免费模型`)
+    assert.equal(m.variants, undefined, "不编造 variants")
+    assert.equal(m.capabilities.rate, undefined, "不编造 rate")
+    assert.equal(m.capabilities.cost, undefined, "不编造 cost")
     assert.equal(m.limit.context, context)
     assert.equal(m.limit.output, MAX_TOKENS_CAP)
     // 形状不能混：provider 形状里没有 modalities / tool_call

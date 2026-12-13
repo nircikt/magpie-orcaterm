@@ -2,7 +2,7 @@
 //
 // 覆盖：
 //   · isRateLimit：**HTTP 200 + body `code: 429`** 是主判定；状态行 429 与额度类文案也算
-//   · isAuthFailure：NEED_UIN_AND_SKEY / VERIFY_*_FAILED / code 10050000
+//   · isAuthCode / isAuthFailure：四个特征串 / code 10050000 / 四个终局认证码（大小写不敏感）
 //   · classifyUpstream：429 / 401+signIn / HTML 登录页 / 空响应 / 腾讯云信封 / Uint8Array
 //   · toOpenAiError：{error:{message,type,code}}，URL 去查询串，不重复加前缀
 //   · redactUrl
@@ -14,6 +14,7 @@ import assert from "node:assert/strict"
 
 import {
   classifyUpstream,
+  isAuthCode,
   isAuthFailure,
   isRateLimit,
   redactUrl,
@@ -52,6 +53,38 @@ test("isAuthFailure：四个特征串 + code 10050000", () => {
   assert.equal(isAuthFailure({ code: "10050000" }), true)
   assert.equal(isAuthFailure({ code: 429, message: "Rate limit exceeded" }), false)
   assert.equal(isAuthFailure("只写了「请重新登录」"), false, "中文「登录」不做判据，避免误标 401")
+})
+
+test("isAuthCode/isAuthFailure：四个终局认证码（大小写不敏感，不误伤 unsupported / 429）", () => {
+  for (const code of ["SESSION_EXPIRED", "INVALID_REFRESH_TOKEN", "OAUTH_SESSION_REQUIRED", "TOKEN_EXPIRED"]) {
+    for (const payload of [
+      { code },
+      { code: 500, message: code },
+      JSON.stringify({ Response: { Error: { Code: code } } }),
+      { code: 500, message: `VERIFY_USER_FAILED | ${code}` },
+    ]) {
+      assert.equal(isAuthCode(payload), true, code)
+      assert.equal(isAuthFailure(payload), true, `${code} 必须共用同一判定`)
+      const info = classifyUpstream(payload)
+      assert.equal(info.status, 401, code)
+      assert.equal(info.signIn, "expired", code)
+    }
+  }
+  for (const code of ["session_expired", "invalid_refresh_token", "oauth_session_required", "token_expired"]) {
+    assert.equal(isAuthCode({ message: code }), true, code)
+    assert.equal(isAuthFailure({ message: code }), true, code)
+  }
+  assert.equal(isAuthCode({ code: 429, message: "Rate limit exceeded: chat-rpm" }), false)
+  assert.equal(isAuthFailure({ code: 429, message: "SESSION_EXPIRED" }), false, "429 信封优先，不标 expired")
+  assert.equal(isAuthCode({ code: 400, message: "model does not support this token" }), false,
+    "模型级 unsupported 不是终局认证码")
+  assert.equal(isAuthCode({ code: 404, message: "model not supported" }), false)
+  assert.equal(isAuthCode({ code: 500, message: "internal error" }), false)
+})
+
+test("isAuthCode：终局码不要求整串匹配", () => {
+  assert.equal(isAuthCode({ message: "上游返回 SESSION_EXPIRED，请重新登录" }), true)
+  assert.equal(isAuthCode({ message: "not SESSION_EXPIRATION" }), false)
 })
 
 test("classifyUpstream：429 信封 → 429 + rate_limit_error", () => {

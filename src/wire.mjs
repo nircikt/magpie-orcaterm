@@ -25,6 +25,41 @@ const HEAD_SNIFF_LIMIT = 4096
 /** 收尾标记：OpenAI 客户端认它，缺了它有的 SDK 会一直等。 */
 const DONE_FRAME = "data: [DONE]\n\n"
 
+/**
+ * `[DONE]` 只认整行 data 字段，容忍行尾空格与 `\r`。
+ * `data: [DONE] extra` / `x-data: [DONE]` 不算结束（整行锚定）。
+ */
+function isDoneLine(line) {
+  return /^\s*data\s*:\s*\[DONE\]\s*$/i.test(String(line ?? ""))
+}
+
+/** 应用级空闲看门狗：只有真实 `data:` 正文续期；注释/keepalive 不算。 */
+function createIdleWatchdog(timeoutMs, onTimeout) {
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) return { arm() {}, cancel() {} }
+  let timer = null
+  let generation = 0
+  const arm = () => {
+    generation += 1
+    const mine = generation
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      if (mine !== generation) return
+      timer = null
+      onTimeout()
+    }, timeoutMs)
+    // Node 22 的 unref 让看门狗不阻止进程退出（node24 也兼容）。
+    if (typeof timer?.unref === "function") timer.unref()
+  }
+  return {
+    arm,
+    cancel() {
+      generation += 1
+      if (timer) clearTimeout(timer)
+      timer = null
+    },
+  }
+}
+
 // ---- 错误 -------------------------------------------------------------------
 
 /** classifyUpstream() 的结果 → 带 status/type/signIn 的 Error（loader 直接读这些字段）。 */
@@ -216,9 +251,9 @@ async function readUpstream(upstreamBody, onFrame, control) {
     const trimmed = line.trim()
     if (!trimmed || !trimmed.startsWith("data:")) return
     sawData = true
+    if (isDoneLine(line)) return
     const payload = trimmed.slice(5).trim()
     if (!payload) return
-    if (payload === "[DONE]") return
     // 上游用这两个标记表达「流结束了」，`[ERROR]` 后面跟的是人话
     if (payload.startsWith("[ABORTED]")) return
     if (payload.startsWith("[ERROR]")) {

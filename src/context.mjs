@@ -341,9 +341,12 @@ export function providerModels() {
         attachment: vision,
         toolcall: false,
         input: { text: true, image: vision, audio: false, video: false, pdf: false },
-        output: { text: true },
+        output: { text: true, image: false, audio: false, video: false, pdf: false },
       },
       limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
+      // 这 9 个模型在 OrcaTerm 产品里均为免费档（不消耗订阅额度）。
+      // 判据来自厂商产品标签（展示名里的 Free），不是 rate===0 —— 不编 variants/rate/cost。
+      free: true,
     }
   }
   return out

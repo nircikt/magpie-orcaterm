@@ -1,3 +1,13 @@
+## 0.4.11 — 2026-12-14
+
+- Cookie 登录改为 `api` + `password` prompt + `authorize()`，GUI/CLI 真正出现输入框，粘贴 `__Secure-ot_session` 即刻生效。
+- 终局码（SESSION_EXPIRED / INVALID_REFRESH_TOKEN / OAUTH_SESSION_REQUIRED / TOKEN_EXPIRED）统一归一为 401 + X-Magpie-Sign-In: expired；429 优先于认证判定，不再误标 signIn。
+- refreshLead 30min → 10min；JWT 不再误判为 ot_session；刷新失败返回 kept + 原因，终局失效才 expired。
+- chat POST 关闭连接级自动重试；429 透传上游 Retry-After；SSE 的 DONE 帧整行锚定，CR-only/tail 正常收口。
+- provider models 输出能力五类布尔写全、免费模型标 free:true；不编造 variants/rate/cost。
+- 发布自检新增 scripts/verify-release.mjs 七项门；check.mjs 新增源码 U+FFFD / C0 控制字符扫描；同步 SPEC/README/registry 版本与字段。
+
+验证：`node --test` 232/232、`node scripts/check.mjs` 全绿、`node scripts/verify-release.mjs` 七门全过。
 ## 0.4.10 — 2026-12-07
 
 **插件改名为 `orcaterm`**（曾用显示名「腾讯 OrcaTerm TENCENT」，应用户要求）

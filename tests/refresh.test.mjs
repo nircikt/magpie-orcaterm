@@ -159,9 +159,9 @@ test("cookie 凭据 → 不发请求、原样返回，且不编造 expires", asy
 test("既没 session 也没 JWT → 原样返回（让 loader 去报未登录）", async () => {
   const old = { access: "", refresh: "", expires: 0, metadata: {} }
   const out = await refreshAccount(old, { fetchImpl: fakeFetch(() => ({})) })
-  assert.deepEqual(out, old)
+  assert.equal(out.access, old.access)
+  assert.equal(out.signIn, undefined, "没有凭据本来就该由 loader 报未登录，这里不改写账号状态")
 })
-
 // ── 失败路径：不伪造、不误标 ─────────────────────────────────────────────
 
 test("上游明确失效（VERIFY_*）→ 抛错且 signIn: expired", async () => {
@@ -183,20 +183,24 @@ test("上游报 NEED_UIN_AND_SKEY → 同样算登录失效", async () => {
   await assert.rejects(() => refreshAccount(oauthCreds(), { fetchImpl }), (err) => err.signIn === "expired")
 })
 
-test("网络炸了 → 不抛、不伪造，原样返回", async () => {
+test("网络炸了 → 不抛、不伪造，返回 kept + 错误原因", async () => {
   const fetchImpl = async () => {
     throw new Error("ECONNRESET")
   }
   const old = oauthCreds()
   const out = await refreshAccount(old, { fetchImpl })
-  assert.deepEqual(out, old)
+  assert.equal(out.access, old.access)
+  assert.equal(out.signIn, "kept")
+  assert.match(out.metadata.lastRefreshError.message, /ECONNRESET/)
 })
 
-test("上游返回别的原因（如 5xx 文案）→ 不标 expired，原样返回", async () => {
+test("上游返回别的原因（如 5xx 文案）→ 不标 expired，返回 kept", async () => {
   const fetchImpl = fakeFetch(() => ({ data: { Response: { Error: { Message: "internal error, try later" } } } }))
   const old = oauthCreds()
   const out = await refreshAccount(old, { fetchImpl })
-  assert.deepEqual(out, old)
+  assert.equal(out.access, old.access)
+  assert.equal(out.signIn, "kept")
+  assert.match(out.metadata.lastRefreshError.message, /internal error/)
 })
 
 // ── 合并语义（本文件的铁律） ─────────────────────────────────────────────
@@ -252,7 +256,7 @@ test("kindOf：显式 metadata.kind 优先，其次按形状反推", () => {
 test("sessionOf / tokenOf：不把控制台 cookie 串误当 session", () => {
   assert.equal(sessionOf({ refresh: SESSION }), SESSION)
   assert.equal(sessionOf({ refresh: `uin=${UIN}; skey=${SKEY}` }), "")
-  const token = jwt({ userId: "u" })
+  const token = jwt({ userId: "u", exp: 1893456000 })
   assert.equal(tokenOf({ access: token }), token)
   assert.equal(tokenOf({ access: "not-a-jwt" }), "")
 })

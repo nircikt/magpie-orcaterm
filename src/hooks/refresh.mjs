@@ -21,22 +21,20 @@
 //   只有这三种才给错误挂 `signIn: "expired"`；其余（网络、上游 5xx、参数问题）
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
-import { LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
+import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
 
 /**
  * 「还新鲜就先不动网络」的阈值 —— 必须**明显大于**宿主的 `refreshLead`。
  *
- * ⚠ 这个数字不是随便定的，它和 auth.mjs 的 `refreshLead`（默认 30 分钟）耦合：
- *   宿主是「距到期 30 分钟时调一次 refresh」。如果这里的阈值小于 30 分钟
- *   （比如 5 分钟），那一次调用回来时剩余时间正好是 30 分钟 > 阈值 → 直接跳过，
- *   于是**永远续不上**，等到真过期就变「需要重新登录」。
- *   取 1 小时：到点续期一定放行，而宿主启动/加载时（token 刚发、剩 ~2 小时）
- *   不会白换一次。
+ * ⚠ 这个数字和 auth.mjs 的 `refreshLead`（默认 10 分钟）耦合：
+ *   宿主是「距到期 10 分钟时调一次 refresh」。这里取 1 小时会大于 lead；
+ *   对剩余 1 小时以上的顺手调用仍可短路，按 lead 触发的真实续期放行。
+ *   如果以后把 lead 调回 30 分钟，guard 要同步调整或改用 `Math.min(2*lead, TTL/2)`。
  */
-export const REFRESH_LEAD_GUARD_MS = 60 * 60 * 1000
+export const REFRESH_LEAD_GUARD_MS = 40 * 60 * 1000
 
-/** 登录真失效的判据（只认这三个，别扩大）。 */
-const FATAL_RE = /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000/i
+/** 登录真失效的判据（与 wechat.mjs FATAL_AUTH_RE 同源，别再各写一份）。 */
+const FATAL_RE = FATAL_AUTH_RE
 
 /**
  * 凭据属于哪条链路。
@@ -148,6 +146,27 @@ export function mergeCreds(old, patch) {
   return base
 }
 
+/** 续期失败但账号未必坏：返回 kept，让宿主保留账号并可稍后重试。 */
+function kept(reason, code, original) {
+  return mergeCreds(original, {
+    signIn: "kept",
+    lastRefreshAt: Date.now(),
+    metadata: { lastRefreshError: { code: code || "REFRESH_FAILED", message: reason || "续期失败" } },
+  })
+}
+
+
+/** 终局失效才 expired；其余抖动一律 kept（不伪造新 token）。 */
+function refreshFailure(err, original) {
+  const text = String(err?.message ?? err ?? "")
+  if ((err instanceof LoginError && err.code === "EXPIRED") || FATAL_RE.test(text)) {
+    const fatal = new Error(text || "登录态已失效")
+    fatal.signIn = "expired"
+    throw fatal
+  }
+  return kept(text || "续期失败", "REFRESH_FAILED", original)
+}
+
 /**
  * 续期核心（钩子和测试都走这里）。
  *
@@ -213,14 +232,7 @@ export async function refreshAccount(creds, options = {}) {
       metadata: { expires: renewed.expiresAt, refreshedAt: now() },
     })
   } catch (err) {
-    if (err instanceof LoginError && err.code === "EXPIRED") {
-      // 只有「上游明确说这组凭据不认了」才标 expired
-      const fatal = new Error(err.message)
-      fatal.signIn = "expired"
-      throw fatal
-    }
-    // 其余一律原样返回：拿不到新 token 也不能伪造，更不能把好账号标成要重登
-    return mergeCreds(original, {})
+    return refreshFailure(err, original)
   }
 }
 

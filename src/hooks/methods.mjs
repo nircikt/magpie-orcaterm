@@ -1,13 +1,13 @@
 // ② auth.methods —— 三条登录路
 //
-// ═══ 形状（SPEC §4，已用线上实现复核，别改） ═══════════════════════════
-//   { type: "oauth" | "code" | "auto", label, async authorize() { … } }
-//   `authorize()` **立刻**返回 { url, opened, method, instructions, callback() }，
-//   真正等用户的地方全在 `callback()` 里。
-//
-//   为什么必须立刻返回：宿主拿到 url 才去开浏览器；在 authorize 里 await 用户动作，
-//   会和宿主双向死锁 —— 「等用户 → 用户等浏览器 → 浏览器等 authorize 返回」，
-//   界面永远停在「登录未完成」。
+// ═══ 形状（SPEC §4，magpie 0.1.5560 二次复核） ═════════════════════════
+//   { type: "oauth" | "api" | "auto", label, async authorize(inputs) { … } }
+//   带 authorize 的 `api` 方法**必须**声明 prompts:[{type:"password"}]：否则宿主的
+//   keyAsked() 不成立，粘贴内容被塞进 apiKey，authorize 只收到空输入（AE2 实测）。
+//   `authorize(inputs)` 对粘贴凭据要立即返回终局对象：
+//     · 成功：{...creds, type:"success"}（type 最后写，防 recordOf 覆盖）
+//     · 失败：{type:"failed", error}
+//   任何等用户/等网络的操作都不能放进 authorize —— 会和宿主双向死锁。
 //
 //   `callback()` 必须 resolve 成 { type:"success", access, refresh, expires, accountId, uid, metadata }。
 //   **`refresh` 字段必须有**（没有就重复 access）：缺了宿主不会把账号写进 plugin-auth.json，
@@ -24,7 +24,9 @@
 //      `orcaterm.ai` 才会为这个账号铸出 `__Secure-ot_session`，再由它换 JWT。
 //      一次扫码 → 控制台会话 + `__Secure-ot_session` → `OAuthIssueAccessToken` → JWT(2h)。
 //
-//   2. `cookie` type=code：粘贴 `uin=…; skey=…`（或直接粘 `__Secure-ot_session`）。
+//   2. `cookie` type=api（prompts:password）：粘贴 `uin=…; skey=…`（或直接粘
+//      `__Secure-ot_session`）。authorize(inputs) 当场解析并同步返回成功/失败对象，
+//      不再返回 callback 给宿主等待。
 //      ⚠ 控制台 cookie 是**整个腾讯云控制台**的登录态（CVM / 账单 / API 密钥都在里面），
 //      权限面比扫码大得多，所以它在 UI 上排在扫码后面，提示里也写明「推荐扫码」。
 //
@@ -346,38 +348,55 @@ async function consoleScan(options, signal) {
 // ── 2. 粘贴 Cookie（uin+skey 或 __Secure-ot_session） ─────────────────────
 
 function cookieMethod(options) {
+  const instructions =
+    "推荐用它只在扫码不可用时使用 —— 控制台 cookie 是**整个腾讯云控制台**的登录态" +
+    "（含 CVM / 账单 / API 密钥权限），权限面比扫码大得多。\n" +
+    "两种可粘贴的形态：\n" +
+    "  A. 控制台 Cookie：F12 → Application → Cookies → `cloud.tencent.com`，" +
+    "把名字正好是 `uin` 和 `skey` 的两行复制成 `uin=o…; skey=…`\n" +
+    "  B. 新链路凭证：`orcaterm.ai` 域名下的 `__Secure-ot_session`（值或整行都行）"
   return {
     id: "cookie",
-    type: "code",
+    // magpie 0.1.5560：带 authorize 的 api 登录必须带 password prompt，
+    // 否则宿主把粘贴内容存成 apiKey、根本不调用 authorize（无输入框也是同一判据）。
+    type: "api",
     label: "粘贴 Cookie（uin=…; skey=…，权限面更大）",
-    async authorize() {
-      return {
-        url: SSO_LOGIN_URL,
-        // 不设 opened：让宿主把这个 URL 交给用户自己的浏览器（他去登录、去复制 cookie）
-        opened: false,
-        method: "code",
-        instructions:
-          "推荐用它只在扫码不可用时使用 —— 控制台 cookie 是**整个腾讯云控制台**的登录态" +
-          "（含 CVM / 账单 / API 密钥权限），权限面比扫码大得多。\n" +
-          "两种可粘贴的形态：\n" +
-          "  A. 控制台 Cookie：F12 → Application → Cookies → `cloud.tencent.com`，" +
-          "把名字正好是 `uin` 和 `skey` 的两行复制成 `uin=o…; skey=…`\n" +
-          "  B. 新链路凭证：`orcaterm.ai` 域名下的 `__Secure-ot_session`（值或整行都行）",
-        /**
-         * @param {unknown} pasted 宿主把用户粘贴的内容作为第一个参数传进来
-         * @param {unknown} maybeInput 某些宿主版本是 `callback(url, input)`
-         */
-        async callback(pasted, maybeInput) {
-          const raw = pastedCredential(pasted, maybeInput)
-          if (!raw) {
-            throw new CookieError(
-              "EMPTY",
-              "没有收到粘贴内容。请粘贴 `uin=o…; skey=…`，或 `__Secure-ot_session` 的值。",
-            )
-          }
-          return credsFromPasted(raw, options)
-        },
+    prompts: [
+      {
+        type: "password",
+        key: "cookie",
+        message: instructions,
+        placeholder: "uin=o…; skey=… 或 __Secure-ot_session=…",
+      },
+    ],
+    /**
+     * 粘贴凭据当场解析并立即返回，绝不在这里等网络/等回调。
+     * `__Secure-ot_session` 的换票网络等待仍在 credsFromPasted 内，但那是输入已到手后的同步解析；
+     * 失败走 {type:"failed"}，不抛给宿主的登录 UI。
+     *
+     * @param {unknown} inputs 宿主给的输入（字符串 / {cookie} / {key} / 回调第二参）
+     */
+    async authorize(inputs) {
+      const raw = pastedCredential(inputs)
+      if (!raw) {
+        return {
+          type: "failed",
+          error: "没有收到粘贴内容。请粘贴 `uin=o…; skey=…`，或 `__Secure-ot_session` 的值。",
+        }
       }
+      try {
+        const creds = await credsFromPasted(raw, options)
+        return { ...creds, type: "success" }
+      } catch (err) {
+        return {
+          type: "failed",
+          error: String(err?.message ?? err ?? "解析 Cookie 失败"),
+        }
+      }
+    },
+    // 保留旧 callback 描述符形态供 CLI / 旧宿主兼容；新宿主只读 prompts + authorize。
+    async callback(desc) {
+      return desc
     },
   }
 }
@@ -708,17 +727,32 @@ export function pickConsoleCreds(cookies) {
 }
 
 /**
- * 从宿主给的回调参数里找出「用户粘贴的内容」。
+ * 从宿主给的输入里找出「用户粘贴的内容」。
  *
- * 宿主对 `type: "code"` 的调用形态不统一：老写法 `callback(url, input)`，
- * 社区插件实测是 `callback(粘贴内容)`。两种都认，优先取**看起来像凭据**的那个。
+ * 0.1.5560 的 `authorize(inputs)` 可能给字符串，也可能是 `{cookie}` / `{key}` /
+ * `{password}` / `{answer}` 这类 prompt 答案对象；旧宿主还有 `callback(url, input)` 形态，
+ * 两种都认，优先取**看起来像凭据**的那个。
  *
  * @param {unknown} a
  * @param {unknown} b
  * @returns {string}
  */
 export function pastedCredential(a, b) {
-  const cands = [a, b].filter((v) => typeof v === "string" && v.trim())
+  const unwrap = (v) => {
+    if (typeof v === "string") return v.trim()
+    if (!v || typeof v !== "object") return ""
+    for (const key of ["cookie", "key", "password", "answer", "input", "value", "text"]) {
+      const nested = v[key]
+      if (typeof nested === "string" && nested.trim()) return nested.trim()
+    }
+    return ""
+  }
+  const asText = (v) => {
+    if (typeof v === "string") return v.trim()
+    if (Array.isArray(v)) return v.map(asText).find(Boolean) ?? ""
+    return unwrap(v)
+  }
+  const cands = [asText(a), asText(b), unwrap(a?.inputs), unwrap(a?.promptAnswers)].filter(Boolean)
   if (!cands.length) return ""
   for (const c of cands) {
     if (c.includes("=") || extractSession(c)) return c

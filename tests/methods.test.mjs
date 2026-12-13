@@ -40,7 +40,7 @@ const byId = (list, id) => list.find((m) => m.id === id)
 
 // ── 形状 ─────────────────────────────────────────────────────────────────
 
-test("methods() 返回四条方法：唯一 oauth 是微信登录，控制台导入降为 auto", () => {
+test("methods() 返回四条方法：cookie 是带 password prompt 的 api", () => {
   const list = methods({ browser: FAKE_BROWSER })
   assert.ok(Array.isArray(list))
   assert.equal(list.length, 4)
@@ -52,7 +52,7 @@ test("methods() 返回四条方法：唯一 oauth 是微信登录，控制台导
   const oauth = list.filter((m) => m.type === "oauth")
   assert.equal(oauth.length, 1, "宿主/CLI 的 login <provider> oauth 必须只有一条候选")
   assert.equal(oauth[0].id, "wechat", "oauth 应该是权限面最小的微信链路")
-  assert.equal(byId(list, "cookie").type, "code")
+  assert.equal(byId(list, "cookie").type, "api")
   assert.equal(byId(list, "console").type, "auto")
   assert.equal(byId(list, "import").type, "auto")
 })
@@ -132,22 +132,25 @@ test("console 没有 Chromium 时抛可操作错误，并指向微信扫码那�
 
 // ── 2. 粘贴 Cookie ───────────────────────────────────────────────────────
 
-test("cookie.authorize() 是 code 类型，提示里写明权限面与两种可粘形态", async () => {
+test("cookie 是 type:api + password prompt（0.1.5560 无输入框 P0 回归）", async () => {
   const cookie = byId(methods({ browser: FAKE_BROWSER }), "cookie")
-  const out = await cookie.authorize()
-  assert.equal(out.method, "code")
-  assert.equal(out.opened, false)
-  assert.match(out.instructions, /uin/)
-  assert.match(out.instructions, /skey/)
-  assert.match(out.instructions, /权限面/, "控制台 cookie 权限面更大，必须明说")
-  assert.match(out.instructions, /__Secure-ot_session/)
-  assert.equal(typeof out.callback, "function")
+  assert.equal(cookie.type, "api")
+  assert.ok(Array.isArray(cookie.prompts))
+  const prompt = cookie.prompts.find((p) => p.type === "password")
+  assert.ok(prompt, "有 authorize 的 api 方法必须自带 password prompt（AE2）")
+  assert.equal(prompt.key, "cookie")
+  assert.match(prompt.message, /uin/)
+  assert.match(prompt.message, /skey/)
+  assert.match(prompt.message, /权限面/, "控制台 cookie 权限面更大，必须明说")
+  assert.match(prompt.message, /__Secure-ot_session/)
+  assert.equal(typeof prompt.placeholder, "string")
+  assert.equal(typeof cookie.authorize, "function", "粘贴凭据走 authorize(inputs)，不再返回 callback")
+  assert.equal(prompt.message.includes("推荐用它只在扫码不可用时使用"), true, "保留旧 instructions 文案")
 })
 
-test("cookie.callback 粘 uin+skey → 旧链路 creds（kind:cookie）", async () => {
+test("cookie.authorize 粘 uin+skey → 成功对象 {...creds,type:success}", async () => {
   const cookie = byId(methods({ browser: FAKE_BROWSER }), "cookie")
-  const desc = await cookie.authorize()
-  const creds = await desc.callback(`uin=${UIN}; skey=${SKEY}`)
+  const creds = await cookie.authorize(`uin=${UIN}; skey=${SKEY}`)
 
   assert.equal(creds.type, "success")
   assert.equal(creds.metadata.kind, "cookie")
@@ -162,44 +165,34 @@ test("cookie.callback 粘 uin+skey → 旧链路 creds（kind:cookie）", async 
   assert.ok(creds.refresh.length > 0)
 })
 
-test("cookie.callback 也认 callback(url, input) 的老形态", async () => {
+test("cookie.authorize 接受 {cookie}/{key} 形态与 callback(url,input) 老形态", async () => {
   const cookie = byId(methods({ browser: FAKE_BROWSER }), "cookie")
-  const desc = await cookie.authorize()
-  const creds = await desc.callback("https://cloud.tencent.com/login", `uin=${UIN}; skey=${SKEY}`)
-  assert.equal(creds.metadata.kind, "cookie")
+  const pasted = `uin=${UIN}; skey=${SKEY}`
+  assert.equal((await cookie.authorize({ cookie: pasted })).metadata.kind, "cookie")
+  assert.equal((await cookie.authorize({ key: pasted })).metadata.kind, "cookie")
+  assert.equal((await cookie.authorize([pasted, pasted])).metadata.kind, "cookie")
 })
 
-test("cookie.callback 粘 p_uin+p_skey → 可操作报错（上游不认这一对）", async () => {
+test("cookie.authorize 空输入 / 残缺输入 → {type:failed,error}，不抛、不等待", async () => {
   const cookie = byId(methods({ browser: FAKE_BROWSER }), "cookie")
-  const desc = await cookie.authorize()
-  await assert.rejects(
-    () => desc.callback(`p_uin=${UIN}; p_skey=pSkey123456`),
-    (err) => {
-      assert.match(String(err.message), /p_uin|uin/)
-      assert.match(String(err.message), /NEED_UIN_AND_SKEY|cloud\.tencent\.com/)
-      return true
-    },
-  )
+  const empty = await cookie.authorize({ cookie: "" })
+  assert.equal(empty.type, "failed")
+  assert.match(empty.error, /没有收到粘贴内容/)
+
+  const bad = await cookie.authorize(`p_uin=${UIN}; p_skey=pSkey123456`)
+  assert.equal(bad.type, "failed")
+  assert.match(bad.error, /p_uin|uin/)
+  assert.match(bad.error, /NEED_UIN_AND_SKEY|cloud\.tencent\.com/)
 })
 
-test("cookie.callback 空输入 → 报错而不是带着垃圾凭据去打上游", async () => {
-  const cookie = byId(methods({ browser: FAKE_BROWSER }), "cookie")
-  const desc = await cookie.authorize()
-  await assert.rejects(() => desc.callback("", ""), (err) => {
-    assert.match(String(err.message), /没有收到|粘贴/)
-    return true
-  })
-})
-
-test("cookie.callback 粘 __Secure-ot_session → 换 JWT，产出 kind:oauth", async () => {
+test("cookie.authorize 粘 __Secure-ot_session → 换 JWT，产出 kind:oauth + type:success", async () => {
   const fresh = jwt({ userId: "u-77", providerUsername: "阿桂", exp: Math.floor(Date.now() / 1000) + 7200 })
   const fetchImpl = fakeFetch((url) => {
     assert.match(url, /OAuthIssueAccessToken/)
     return { code: 0, data: { Response: { AccessToken: fresh } } }
   })
   const cookie = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "cookie")
-  const desc = await cookie.authorize()
-  const creds = await desc.callback(`__Secure-ot_session=${SESSION}`)
+  const creds = await cookie.authorize(`__Secure-ot_session=${SESSION}`)
 
   assert.equal(creds.type, "success")
   assert.equal(creds.metadata.kind, "oauth")
@@ -219,8 +212,7 @@ test("大小写变体 __Secure-otSession 也认（归一化）", async () => {
   const fresh = jwt({ userId: "u-78", exp: Math.floor(Date.now() / 1000) + 7200 })
   const fetchImpl = fakeFetch(() => ({ data: { Response: { AccessToken: fresh } } }))
   const cookie = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "cookie")
-  const desc = await cookie.authorize()
-  const creds = await desc.callback(`__Secure-otSession=${SESSION}`)
+  const creds = await cookie.authorize(`__Secure-otSession=${SESSION}`)
   assert.equal(creds.metadata.ot_session, SESSION)
 })
 

@@ -106,7 +106,7 @@ export const PROVIDER = "orcaterm"
 export const PROVIDER_NAME = "orcaterm"
 export const SDK = undefined            // magpie 内置 OpenAI SDK：留空
 export const BASE_V1 = "https://lightai.cloud.tencent.com/assistant"
-export const CHAT_URL = "https://lightai.cloud.tencent.com/assistant/chat?name=orcaterm&mode=0"
+export const CHAT_URL = "https://lightai.cloud.tencent.com/assistant/chat?name=orcaterm&mode=0&csrfCode=&sseresume=true"
 export const CAPI_URL  = "https://api.orcaterm.cloud.tencent.com/cgi/api"
 export const OAUTH_BASE = "https://orcaterm.com"
 export const ICON                       // data:image/png;base64[…]（≤1MB）
@@ -130,7 +130,7 @@ export function extractSystem(messages): string
 /** 历史裁剪：超 limit 字符时丢最老轮次，保留 system + 最近 keepTurns 轮 */
 export function trimTranscript(messages, { limitChars = 200_000, keepTurns = 8 } = {}): { messages, dropped: number }
 /** 图片内容块 → upstream files[]（data URI 与 http(s) URL 都收） */
-export function toInputFiles(messages): Array<{ name, type, url }>
+export function toInputFiles(messages): Array<{ name, type, url }> // 实际实现包括 text/content/contentType/bytes
 ```
 
 ### src/wire.mjs
