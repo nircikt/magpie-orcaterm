@@ -214,7 +214,7 @@ async function wechatScanCdp(started, options, signal) {
     //   （2026-12-01 实测两次，白扫两遍码）。
     return oauthCreds({
       accessToken: r.accessToken,
-      session: r.accessToken,
+      refreshToken: r.refreshToken,
       expiresAt: r.expiresAt,
       userId: r.userId,
       nickname: r.nickname,
@@ -555,7 +555,7 @@ async function captureAuthorize(options) {
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
         return oauthCreds({
           accessToken: r.accessToken,
-          session: r.accessToken,
+          refreshToken: r.refreshToken,
           expiresAt: r.expiresAt,
           userId: r.userId,
           nickname: r.nickname,
@@ -573,26 +573,32 @@ async function captureAuthorize(options) {
  * 新链路 creds。
  *
  * `access` 放**当前可用的 JWT**（loader 直接 `Authorization: Bearer`），
- * `refresh` 放长期有效的 `__Secure-ot_session`（续期就是拿它再换一次 JWT）。
- * 这样 `expires` 到点时宿主调 refresh，能真的换出新 token，而不是重新扫码。
+ * `refresh` 放长期有效的续期凭据，优先级：官方长效 refreshToken → `__Secure-ot_session` →（老账号兜底）JWT。
  *
- * @param {{ accessToken: string, session: string, expiresAt: number, userId?: string, nickname?: string }} o
+ * ⚠ 这里决定「2 小时掉不掉」：只有 `refresh` 是官方 refreshToken 或真正的
+ *   `__Secure-ot_session` 时，宿主到期前调 refresh 才能真的换出新 token；
+ *   存的是 JWT 副本时，过期后上游整条会话回收，只能重扫。
+ *
+ * @param {{ accessToken: string, session?: string, refreshToken?: string, expiresAt: number, userId?: string, nickname?: string }} o
  */
-function oauthCreds({ accessToken, session, expiresAt, userId = "", nickname = "" }) {
+function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
   const uid = String(userId || "orcaterm-oauth")
   const label = nickname ? `OrcaTerm·${nickname}` : `OrcaTerm·${uid.slice(0, 8)}`
   const expires = Number(expiresAt) || 0
+  const rt = String(refreshToken || "").trim()
+  const sess = String(session || "").trim()
   return {
     type: "success",
     access: String(accessToken),
-    // ⚠ 必须有 refresh：没有它宿主不会落盘。有 session 就用它，没有（第二代链路）就重复 access。
-    refresh: session || String(accessToken),
+    // ⚠ 必须有 refresh：没有它宿主不会落盘。
+    refresh: rt || sess || String(accessToken),
     expires,
     accountId: label,
     uid,
     metadata: {
       kind: "oauth",
-      ...(session ? { ot_session: session } : {}),
+      ...(sess ? { ot_session: sess } : {}),
+      ...(rt ? { refreshToken: rt } : {}),
       openid: String(userId || ""),
       userId: String(userId || ""),
       ...(nickname ? { nickname } : {}),

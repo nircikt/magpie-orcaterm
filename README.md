@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.11` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.12` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -176,17 +176,24 @@ magpie provider test orcaterm            # 出字验证
 | 凭据来源 | 换取方式 | 有效期 | 权限面 |
 |---|---|---|---|
 | `__Secure-ot_session`（`orcaterm.com` / `orcaterm.ai` 域，**默认**） | 调 `action=OAuthIssueAccessToken`（完整 URL 见 4.2 表）换 `AccessToken`（JWT），之后 `Authorization: Bearer <JWT>` | 2 小时，**可自动续期**（再调一次同接口，不用重新扫码） | **仅 OrcaTerm**，不涉及 CVM / 账单 / API 密钥 |
+| 微信扫码（`client:"desktop"` 桌面端同款） | `/oauth/wechat/exchange` 拿 `accessToken` + **长效 `refreshToken`**（`<jti>.<n>.<43 字符>`），续期发 `{refreshToken}` | access 2 小时；refreshToken **长效**，过了 2 小时仍可续（0.4.12 起） | **仅 OrcaTerm** |
+| 微信扫码（网页端，老账号） | 同上但请求没带 `client:"desktop"`，响应里的 `refreshToken` 只是 accessToken 副本 | 2 小时，**过期即死**（上游整条会话回收，只能重扫） | **仅 OrcaTerm** |
 | 腾讯云控制台 `uin` + `skey` cookie（**兜底**） | 直接放进 `Cookie:` 头，没有换取步骤 | 跟着腾讯云控制台登录态走（数小时级），**无法续期**，只能重新登录 | **等同整个腾讯云控制台登录态**：CVM、账单、API 密钥全部在内 |
 
 结论与用法：
 
-- **默认走新一代**：`metadata.kind === "oauth"` → `Authorization: Bearer`。权限面仅 OrcaTerm，
-  2 小时过期能自己续，扫码一次够用很久。
+- **默认走新一代**：`metadata.kind === "oauth"` → `Authorization: Bearer`。权限面仅 OrcaTerm。
+- **2 小时掉线的根治点是长效 `refreshToken`**：OrcaTerm 桌面客户端调 `/oauth/wechat/exchange`
+  时会多带 `client: "desktop"`，只有那时响应才有那枚可反复使用的 refreshToken；
+  不带就是网页端行为（refreshToken = accessToken 副本），2 小时过期后 `OAuthRefreshToken`
+  一律回 `SESSION_EXPIRED`。0.4.12 起插件按桌面端做法走，并优先用 refreshToken 续期。
+  **老账号需要重新扫码一次**才能拿到长效凭据。
 - **旧一代只作兜底**：`metadata.kind === "cookie"` → `Cookie: uin=…; skey=…`。
   它之所以只当兜底，不是因为过期快，而是因为**它等价于把整个腾讯云控制台交出去** ——
   泄露一次，损失远超「AI 额度」。
 - 两种 cookie 名（`__Secure-ot_session` / `__Secure-otSession`）都认，归一化时大小写都要处理。
-- 上游没有刷新接口的承诺，续期就是再调一次 `OAuthIssueAccessToken`；返回失败就当登录失效处理。
+- 手里的续期凭据若是 `__Secure-ot_session`，续期就是再调一次 `OAuthIssueAccessToken`；
+  若只有 2 小时 JWT（老账号），续期窗口更窄，JWT 未过期时失败只记 `kept`，不误标退出。
 
 **建议只用扫码凭据。** 确实要用控制台 cookie 时，用一个独立的、没绑支付方式、没开 API 密钥的
 子账号。

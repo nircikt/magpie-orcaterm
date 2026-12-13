@@ -21,15 +21,15 @@
 //   只有这三种才给错误挂 `signIn: "expired"`；其余（网络、上游 5xx、参数问题）
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
-import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
+import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, looksLikeRefreshToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
 
 /**
  * 「还新鲜就先不动网络」的阈值 —— 必须**明显大于**宿主的 `refreshLead`。
  *
- * ⚠ 这个数字和 auth.mjs 的 `refreshLead`（默认 10 分钟）耦合：
- *   宿主是「距到期 10 分钟时调一次 refresh」。这里取 1 小时会大于 lead；
- *   对剩余 1 小时以上的顺手调用仍可短路，按 lead 触发的真实续期放行。
- *   如果以后把 lead 调回 30 分钟，guard 要同步调整或改用 `Math.min(2*lead, TTL/2)`。
+ * ⚠ 这个数字和 auth.mjs 的 `refreshLead`（默认 30 分钟）耦合：
+ *   宿主是「距到期 30 分钟时调一次 refresh」。这里取 40 分钟 > lead；
+ *   对剩余 40 分钟以上的顺手调用仍可短路，按 lead 触发的真实续期放行。
+ *   改 lead 时这里要同步放大（断言见 tests/refresh.test.mjs）。
  */
 export const REFRESH_LEAD_GUARD_MS = 40 * 60 * 1000
 
@@ -71,7 +71,28 @@ export function sessionOf(creds) {
     // 只认「像 ot_session 的值」：`<uuid>.<43 字符>` 或至少不含空白的长串；
     // 不能把控制台 cookie 串（`uin=…; skey=…`）误当成 session
     if (!s || s.includes("=") || /\s/.test(s)) continue
+    // ⚠ 也不能把官方长效 refreshToken 当成 ot_session：它同样形如 `<uuid>.<数字>.<43 字符>`，
+    //   拿去打 OAuthIssueAccessToken 只会得到 VERIFY_USER_FAILED。两者形状必须分开判。
+    if (looksLikeRefreshToken(s)) continue
     if (/^[A-Za-z0-9_\-.]{16,4096}$/.test(s) && !looksLikeAccessToken(s)) return s
+  }
+  return ""
+}
+
+/**
+ * 取官方长效 refreshToken（桌面客户端那枚，`<jti>.<n>.<43 字符>`）。
+ *
+ * 位置：`refresh`（登录时 methods.mjs 就写这儿）或 `metadata.refreshToken`。
+ * 只认形状，不在这里校验 jti 归属（归属在 wechat 的 refreshTokenFor 里做）。
+ *
+ * @param {any} creds
+ * @returns {string}
+ */
+export function refreshTokenOf(creds) {
+  const candidates = [creds?.refresh, creds?.metadata?.refreshToken, creds?.refreshToken]
+  for (const c of candidates) {
+    const s = String(c ?? "").trim()
+    if (looksLikeRefreshToken(s)) return s
   }
   return ""
 }
@@ -189,12 +210,13 @@ export async function refreshAccount(creds, options = {}) {
   if (kind === "cookie") return mergeCreds(original, {})
 
   const session = sessionOf(original)
+  const refreshToken = refreshTokenOf(original)
   const token = tokenOf(original)
 
-  // 什么都没得续（既没 session 也没 JWT）：原样返回，让 loader 去报「未登录」。
-  if (!session && !token) return mergeCreds(original, {})
+  // 什么都没得续（既没 refreshToken、没 session，也没 JWT）：原样返回，让 loader 去报「未登录」。
+  if (!refreshToken && !session && !token) return mergeCreds(original, {})
 
-  if (!force && session) {
+  if (!force && (refreshToken || session)) {
     // JWT 离到期还很远（宿主只是顺手调了一下）就不用动网络。
     // 判据见 REFRESH_LEAD_GUARD_MS 的注释：它必须明显大于宿主的 refreshLead。
     const exp = expiryOf(original, now)
@@ -202,6 +224,29 @@ export async function refreshAccount(creds, options = {}) {
   }
 
   try {
+    // ① 官方长效 refreshToken 优先：这是唯一「过了 2 小时还能续」的凭据。
+    if (refreshToken) {
+      const renewed = await refreshOAuthToken(token, {
+        base,
+        fetchImpl,
+        now,
+        timeoutMs: options.timeoutMs,
+        refreshToken,
+      })
+      return mergeCreds(original, {
+        access: renewed.accessToken,
+        // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
+        ...(renewed.refreshToken ? { refresh: renewed.refreshToken } : {}),
+        expires: renewed.expiresAt,
+        metadata: {
+          kind: "oauth",
+          expires: renewed.expiresAt,
+          refreshedAt: now(),
+          ...(renewed.refreshToken ? { refreshToken: renewed.refreshToken } : {}),
+        },
+      })
+    }
+
     if (session) {
       const issued = await issueAccessToken({
         session,
@@ -224,14 +269,23 @@ export async function refreshAccount(creds, options = {}) {
       })
     }
 
-    // 第二代（没有 ot_session，只有 JWT）：`OAuthRefreshToken` 换新的一枚
-    const renewed = await refreshOAuthToken(token, { base, fetchImpl, now })
+    // ② 老账号（只有 2 小时 JWT、手里没有长效凭据）：只能拿 accessToken 去换。
+    //   上游只在临期窗口内认这条路，过期后整条会话回收 → SESSION_EXPIRED。
+    const renewed = await refreshOAuthToken(token, { base, fetchImpl, now, timeoutMs: options.timeoutMs })
     return mergeCreds(original, {
       access: renewed.accessToken,
       expires: renewed.expiresAt,
       metadata: { expires: renewed.expiresAt, refreshedAt: now() },
     })
   } catch (err) {
+    // 老账号（无长效凭据）续期被拒时，只要自己这枚 JWT 还没过期就还能聊天：
+    // 此时标 expired 会把好账号打死（社区 #675 里 0.1.5 修的正是这个）。
+    if (!refreshToken && !session) {
+      const exp = expiryOf(original, now)
+      if (exp && exp > now()) {
+        return kept(String(err?.message ?? err ?? "续期失败"), "SESSION_EXPIRED_UNRENEWABLE", original)
+      }
+    }
     return refreshFailure(err, original)
   }
 }

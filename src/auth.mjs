@@ -8,7 +8,7 @@
 //   被上游在 5 秒后断连（ECONNRESET）的正是并发中的那个；改成 1 后连测 6 次全过。
 //                  节流（loader 的 pacer）。并发开大只会让同一个号更快撞 429，
 //                  两个并发已经是「一个在等 6 秒窗口、另一个刚拿到锁」的极限。
-//   refreshLead    距到期多久开始调 refresh（默认 10 分钟；可用 ORCATERM_REFRESH_LEAD_MS 覆盖）
+//   refreshLead    距到期多久开始调 refresh（默认 30 分钟；可用 ORCATERM_REFRESH_LEAD_MS 覆盖）
 //
 // ⚠⚠ 「主动续期」的正确落点就是**这个字段**，不是在 loader 里偷偷续：
 //   magpie 的契约是「宿主看 refreshLead，到点自己调 auth.refresh，并把返回的
@@ -29,8 +29,8 @@ import { refreshHook } from "./hooks/refresh.mjs"
 import { loaderHook } from "./hooks/loader.mjs"
 import { usageHook } from "./hooks/usage.mjs"
 
-/** 默认提前 10 分钟续期（SPEC：token 生命期 2 小时） */
-export const REFRESH_LEAD_MS = 10 * 60_000
+/** 默认提前 30 分钟续期（SPEC：token 生命期 2 小时） */
+export const REFRESH_LEAD_MS = 30 * 60_000
 
 /** JWT 生命期 2 小时 —— 只用来算 clamp 上限，不参与业务判断 */
 export const ACCESS_TOKEN_TTL_MS = 2 * 60 * 60_000
@@ -47,7 +47,12 @@ export const REFRESH_LEAD_CAP_MS = Math.min(Math.floor(ACCESS_TOKEN_TTL_MS / 3),
 /**
  * 解析宿主该提前多久调续期。
  *
- * 优先级：`ORCATERM_REFRESH_LEAD_MS`（正整数才生效） → 默认 10 分钟。结果 clamp 到上限。
+ * 优先级：`ORCATERM_REFRESH_LEAD_MS`（正整数才生效） → 默认 30 分钟。结果 clamp 到上限。
+ *
+ * 为什么默认 30 分钟：2 小时 token 的续期窗口越宽，宿主越不容易错过。官方社区在
+ * 「只会回 SESSION_EXPIRED」的时代设 90 分钟；拿到长效 refreshToken 后不必那么激进，
+ * 但也不能低到 5 分钟（宿主默认值，一次闲置就跨过去了）。30 分钟 + 宿主 keepalive
+ * （magpie ≥ 0.1.2858）足够，且远小于 token 生命期，不会造成连续刷新。
  *
  * @param {{ raw?: unknown, fallback?: number, cap?: number }} [options]
  * @returns {number}

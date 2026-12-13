@@ -1,3 +1,17 @@
+## 0.4.12 — 2026-12-14
+
+**根治「登录 2 小时就掉」**：微信 OAuth 的 `accessToken` 只有 2 小时，且过期后上游整条会话回收 —— 以前插件拿它当续期凭据，所以过了 2 小时只能重扫。现在按 OrcaTerm 桌面客户端的真实做法走长效 `refreshToken`：
+
+- `/oauth/wechat/exchange` 请求体补 `client: "desktop"`。只有带上它，响应里才有那枚 82 字符长效 `refreshToken`（`<jti>.<n>.<43 字符>`）；不带时响应里的 `refreshToken` 只是 accessToken 的副本，续期必回 `SESSION_EXPIRED`。
+- `OAuthRefreshToken` 有长效 `refreshToken` 时发 `{refreshToken}`，没有才退回 `{accessToken}`；响应轮换出新 `refreshToken` 时校验 `jti` 配套后换新，不配套则保留旧值。
+- `refreshOAuthToken` 的错误消息同时带上 `Error.Code`（以前只取 Message，`SESSION_EXPIRED` 被当成普通抖动）。
+- `sessionOf()` 不再把 `refreshToken` 形状误当 `__Secure-ot_session`（两者都形如 `<uuid>.<…>`，误判会打 `OAuthIssueAccessToken` 并得到 `VERIFY_USER_FAILED`）。
+- 老账号（手里只有 2 小时 JWT）续期被拒时，只要自己那枚 JWT 还没过期就返回 `kept`，不再把还能用的账号标成已退出。
+- `refreshLead` 10 分钟 → 30 分钟（2 小时 token 的续期窗口更宽，仍远小于 TTL，不会连续刷新）。
+
+> 已有账号需要**重新扫码一次**才能拿到长效 `refreshToken`；重新扫码前的老账号保持旧行为（2 小时重扫）。
+
+验证：`node --test` 247/247、`node scripts/check.mjs` 全绿、`node scripts/verify-release.mjs` 七门全过。
 ## 0.4.11 — 2026-12-14
 
 - Cookie 登录改为 `api` + `password` prompt + `authorize()`，GUI/CLI 真正出现输入框，粘贴 `__Secure-ot_session` 即刻生效。

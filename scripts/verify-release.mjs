@@ -27,17 +27,22 @@ ok("② 交付骨架齐全", required.every((p) => existsSync(join(root, p))), r
 const auth = read("src/auth.mjs")
 const methods = read("src/hooks/methods.mjs")
 const leadMatch = auth.match(/REFRESH_LEAD_MS\s*=\s*(\d+)\s*\*\s*60_000/)
-ok("③ magpie 契约字段", pkg.magpie?.name === "orcaterm" && pkg.magpie?.maxConcurrency === 1 && leadMatch && Number(leadMatch[1]) <= 10 && /type:\s*"api"[\s\S]*?prompts:/.test(methods) && /type:\s*"password"/.test(methods),
-  `lead=${leadMatch?.[1]}min; cookie prompt=${/type:\s*"password"/.test(methods)}`)
+const guardMatch = read("src/hooks/refresh.mjs").match(/REFRESH_LEAD_GUARD_MS\s*=\s*(\d+)\s*\*\s*60\s*\*\s*1000/)
+const leadMin = Number(leadMatch?.[1] ?? 0)
+const guardMin = Number(guardMatch?.[1] ?? 0)
+ok("③ magpie 契约字段", pkg.magpie?.name === "orcaterm" && pkg.magpie?.maxConcurrency === 1 && leadMin > 0 && leadMin <= 90 && guardMin > leadMin && /type:\s*"api"[\s\S]*?prompts:/.test(methods) && /type:\s*"password"/.test(methods),
+  `lead=${leadMin}min guard=${guardMin}min（guard 必须 > lead，否则到点那次会被自己的新鲜度短路）; cookie prompt=${/type:\s*"password"/.test(methods)}`)
 
 // 4) 错误分流：终局码 + 429 优先 + retry-after
 const errors = read("src/errors.mjs")
 const loader = read("src/hooks/loader.mjs")
 ok("④ 错误分流", ["SESSION_EXPIRED", "INVALID_REFRESH_TOKEN", "OAUTH_SESSION_REQUIRED", "TOKEN_EXPIRED"].every((s) => errors.includes(s)) && /!limited/.test(loader) && /retry-after/i.test(loader) && /MAX_FETCH_ATTEMPTS\s*=\s*1/.test(loader))
 
-// 5) refresh 语义：JWT 排除 / kept / terminal
+// 5) refresh 语义：JWT 排除 / refreshToken 分流 / kept / terminal
 const refresh = read("src/hooks/refresh.mjs")
-ok("⑤ refresh 语义", /!looksLikeAccessToken\(s\)/.test(refresh) && /signIn:\s*"kept"/.test(refresh) && /fatal\.signIn\s*=\s*"expired"/.test(refresh) && !/REFRESH_LEAD_GUARD_MS\s*=\s*60\s*\*/.test(refresh))
+const wechat = read("src/login/wechat.mjs")
+ok("⑤ refresh 语义", /!looksLikeAccessToken\(s\)/.test(refresh) && /looksLikeRefreshToken\(s\)/.test(refresh) && /client:\s*"desktop"/.test(wechat) && /\{ refreshToken: rt \}/.test(wechat) && /signIn:\s*"kept"/.test(refresh) && /fatal\.signIn\s*=\s*"expired"/.test(refresh) && !/REFRESH_LEAD_GUARD_MS\s*=\s*60\s*\*/.test(refresh),
+  `长效 refreshToken 链路=${/client:\s*"desktop"/.test(wechat)}`)
 
 // 6) 源码编码干净（与 check.mjs 同规则，这里做发布前复核）
 const exts = /\.(mjs|js|json|md|yml|yaml|html|css)$/i
