@@ -720,6 +720,22 @@ async function penalize(state, cred) {
   safeCall(() => state.pacer.penalize(cred.key))
 }
 
+/**
+ * 调试日志（只在 `ORCATERM_DEBUG_FILE` 设了才写）。
+ *
+ * 放在模块级而不是 handleChat 里：chatFetch 的兜底 catch 也要用它，
+ * 而那个 catch 在 handleChat 之外（2026-12-14 修宿主崩溃时踩到的）。
+ */
+function debugLog(line) {
+  const f = process.env.ORCATERM_DEBUG_FILE
+  if (!f) return
+  try {
+    appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
+  } catch {
+    /* 调试日志失败不影响业务 */
+  }
+}
+
 async function handleChat(args, creds, state) {
   const body = args && typeof args === "object" ? args : {}
   const cred = credentialOf(creds)
@@ -769,13 +785,6 @@ async function handleChat(args, creds, state) {
   // chat POST 一律关重试（保守策略），避免重发产生双倍计费/副作用。
   const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
   void RETRYABLE // 保留给将来只读 GET 出口复用；chat POST 路径绝不进入重试分支
-  const debugLog = (line) => {
-    const f = process.env.ORCATERM_DEBUG_FILE
-    if (!f) return
-    try {
-      appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
-    } catch { /* 调试日志失败不影响业务 */ }
-  }
   const MAX_FETCH_ATTEMPTS = 1 // chat POST：绝不连接级自动重试
   for (let attempt = 1; ; attempt++) {
     try {
@@ -979,7 +988,26 @@ export function loaderHook(input = {}, options = {}) {
       } catch {
         auth = null
       }
-      return handleChat(reqBody && typeof reqBody === "object" ? reqBody : {}, auth, { ...state, signal })
+      // ⚠ 外层兜底：handleChat 内部任何未捕获的异常（尤其是读上游首包时 socket 被
+      //   上游 RST 掉的 ECONNRESET）都会以 reject 的形式冒到宿主 SDK —— 在 Bun 里那
+      //   直接是一个**未处理的 promise 拒绝**，插件宿主整个退出（2026-12-14 实测：
+      //   `magpie provider test orcaterm` → `the plugin host quit: exit status 1`，
+      //   trace 只有 node:_http_client destroyRequestOnSocketNT / socket hang up）。
+      //   这里一律转成 502 信封，宿主看到的是「这次请求失败」，不是「插件崩了」。
+      try {
+        return await handleChat(reqBody && typeof reqBody === "object" ? reqBody : {}, auth, { ...state, signal })
+      } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError") {
+          return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+        }
+        const msg = String(err?.message ?? err ?? "未知错误")
+        debugLog(`chatFetch threw name=${err?.name} msg=${msg.slice(0, 300)}`)
+        const signIn = err?.signIn === "expired" ? "expired" : undefined
+        return errorResponse(502, `OrcaTerm 请求失败：${msg.slice(0, 300)}`, {
+          code: /socket hang up|ECONNRESET|other side closed/i.test(msg) ? "upstream_reset" : "upstream_error",
+          ...(signIn ? { signIn } : {}),
+        })
+      }
     }
 
     return {

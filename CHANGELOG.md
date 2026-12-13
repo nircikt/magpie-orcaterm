@@ -1,3 +1,14 @@
+## 0.4.13 — 2026-12-14
+
+**插件宿主不再被上游 RST 打死**，并清掉误入库的调试日志。
+
+- `loader` 的 `fetch` 入口加外层兜底：`handleChat` 内部任何未捕获异常（尤其上游 socket 被 RST 时的 `ECONNRESET`/`socket hang up`）一律转成 502 信封，而不是以未处理的 promise 拒绝冒到宿主 SDK —— 后者在 Bun 里会让**整个插件宿主退出**（实测 `magpie provider test orcaterm` → `the plugin host quit: exit status 1`）。
+- 新增 `upstream_reset` 错误码（匹配 `socket hang up` / `ECONNRESET` / `other side closed`），便于区分「上游断连」与「上游报错」。
+- `debugLog` 提到模块级（兜底 catch 也要用；原先是 `handleChat` 内部常量）。
+- 删除误入库的 `_login-oauth.txt`（`magpie plugin login` 的输出重定向，含本机代理路径；`.gitignore` 早已忽略 `_login-*.txt`，但该文件在规则之前就已提交）。
+
+验证：`node --test` 250/250（新增 3 例：fetch 直接 reject / 首包读取报错 / 响应头读取抛错，都必须返回 502 而不是 reject）。
+
 ## 0.4.12 — 2026-12-14
 
 **根治「登录 2 小时就掉」**：微信 OAuth 的 `accessToken` 只有 2 小时，且过期后上游整条会话回收 —— 以前插件拿它当续期凭据，所以过了 2 小时只能重扫。现在按 OrcaTerm 桌面客户端的真实做法走长效 `refreshToken`：
@@ -12,6 +23,7 @@
 > 已有账号需要**重新扫码一次**才能拿到长效 `refreshToken`；重新扫码前的老账号保持旧行为（2 小时重扫）。
 
 验证：`node --test` 247/247、`node scripts/check.mjs` 全绿、`node scripts/verify-release.mjs` 七门全过。
+
 ## 0.4.11 — 2026-12-14
 
 - Cookie 登录改为 `api` + `password` prompt + `authorize()`，GUI/CLI 真正出现输入框，粘贴 `__Secure-ot_session` 即刻生效。

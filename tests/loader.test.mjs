@@ -496,3 +496,60 @@ test("bridgePlan：all 档把 Read/Write/Grep 也桥过去，safe 档不桥", ()
   assert.equal(off.mapped.length, 0)
   assert.equal(off.unsupported.length, 6)
 })
+
+// ── 宿主存活：任何异常都不能冒出去 ────────────────────────────────────────
+//
+// 2026-12-14 实测：`magpie provider test orcaterm` 报 `the plugin host quit:
+// exit status 1`，trace 只有 `node:_http_client destroyRequestOnSocketNT /
+// socket hang up`。Bun 把插件里未捕获的拒绝当致命错误，宿主整个退出 ——
+// 一次上游 RST 就等于「插件崩了」。这组用例钉住 chatFetch 的兜底。
+
+test("loader：上游 socket 被 RST（fetch 直接 reject）→ 502，不 reject 到宿主", async () => {
+  mockFetch(() => {
+    throw new Error("socket hang up")
+  })
+
+  const res = await makeLoader()(BASIC_ARGS)
+  assert.equal(res.status, 502)
+  const body = await res.json().catch(() => ({}))
+  assert.match(JSON.stringify(body), /socket hang up|连接 OrcaTerm 失败/)
+})
+
+test("loader：读首包时 body 报错 → 502，不 reject 到宿主", async () => {
+  mockFetch(() => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: {
+      getReader: () => ({
+        read: async () => {
+          throw new Error("socket hang up")
+        },
+        releaseLock() {},
+        cancel: async () => {},
+      }),
+    },
+  }))
+
+  const res = await makeLoader()(BASIC_ARGS)
+  assert.equal(res.status, 502)
+})
+
+test("loader：handleChat 内部抛错（响应头读不了）→ 502 upstream_reset，不 reject", async () => {
+  mockFetch(() => ({
+    ok: true,
+    status: 200,
+    // 有些 polyfill 的响应头会在连接已断时抛错，而不是返回 null
+    headers: {
+      get() {
+        throw new Error("socket hang up")
+      },
+    },
+    body: new Response(SSE_BASIC).body,
+  }))
+
+  const res = await makeLoader()(BASIC_ARGS)
+  assert.equal(res.status, 502)
+  const body = await res.json().catch(() => ({}))
+  assert.match(JSON.stringify(body), /upstream_reset|socket hang up/)
+})

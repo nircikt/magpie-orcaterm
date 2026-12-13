@@ -1,5 +1,0 @@
-2026/12/01 00:44:46 plugin: host starts with HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897 ALL_PROXY=http://127.0.0.1:7897 NO_PROXY=localhost,127.0.0.1,::1 NODE_EXTRA_CA_CERTS=C:\Users\c\.cache\magpie\bun\system-ca-b30c9e4a8304.pem NODE_USE_SYSTEM_CA=1
-2026/12/01 00:44:46 plugin [info]: [workbuddy-tasks] 加载 @opencode-ai/plugin 失败，工具未注册：Cannot find package '@opencode-ai/plugin' imported from D:\DSH NEXT\0\01-magpie\plugins\node_modules\magpie-workbuddy-tasks\index.mjs
-2026/12/01 00:44:46 plugin [info]: [workbuddy-tasks] 未找到 @opencode-ai/plugin 的 tool 导出，工具未注册（守护进程生命周期不受影响）
-2026/12/01 00:44:46 plugin [info]: [workbuddy-tasks] 守护进程就绪：127.0.0.1:4390（复用已有）
-magpie: 读取微信登录配置失败：ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()
