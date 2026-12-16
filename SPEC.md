@@ -86,7 +86,7 @@ SSE 帧里三套正文来源，必须都处理：
 | `Hunyuan3/hy3` | Hy3 | ✓ | 256000 |
 | `Hunyuan3/hy4-preview` | Hy4-preview | ✓ | 256000 |
 
-**没有命名空间前缀 = `LLM(x) is not loaded`。** 别名：`deepseek` / `glm` / `kimi` / `hunyuan` / `moonshot` 及展示名本身。
+**没有命名空间前缀 = `LLM(x) is not loaded`。** 别名：`deepseek` / `glm` / `kimi` / `hunyuan` / `moonshot`、展示名本身，以及旧的 `… Free` 名称。
 旧 id（`qwen3` / `deepseek-reasoner` / `kimi-latest` / `hunyuan-turbos`）**不暴露**：界面选不到，属绕过 UI，有判定异常风险。
 
 ## 3. 硬限制
@@ -214,7 +214,7 @@ export function refreshHook()   // async (creds) => creds（返回**合并**后�
 
 ### src/hooks/usage.mjs
 ```js
-export function usageHook()   // async (creds) => [{ name:"AI 问答", used, remaining, limit, unit:"次" }]
+export function usageHook()   // async (creds) => [{ name:"AI 问答", display:"积分说明…", aside:true }]
 ```
 
 ### src/hooks/config.mjs / models.mjs
