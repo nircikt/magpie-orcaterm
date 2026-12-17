@@ -371,8 +371,8 @@ export function staticModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.name] = {
-      id: spec.name,
+    out[spec.displayName] = {
+      id: spec.displayName,
       apiId: spec.id,
       name: spec.displayName,
       rate: spec.rate,
@@ -408,8 +408,8 @@ export function providerModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.name] = {
-      id: spec.name,
+    out[spec.displayName] = {
+      id: spec.displayName,
       name: spec.displayName,
       rate: spec.rate,
       deprecated: Boolean(spec.deprecated),
