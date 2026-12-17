@@ -1,3 +1,9 @@
+## 0.8.0 — 2026-12-18
+
+- usage 窗口改用宿主认识的 `resetsAt` ISO 字段，`magpie quota` 现在能看到下次刷新日期。
+- 倍率漂移 workflow 从“只失败”升级为“刷新 `model-rates.json` 并自动开 PR”。
+- 验证：267/267 tests、check 84/84。
+
 ## 0.7.1 — 2026-12-18
 
 - `scripts/expose-all.mjs` 改用模型的展示名（带倍率）调用 `magpie provider models`，避免新版模型因基名不匹配只暴露 13/14；Windows 直接调用 `magpie.com`，不再使用 shell 拼接。

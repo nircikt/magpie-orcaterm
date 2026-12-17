@@ -5,6 +5,10 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: write
+  pull-requests: write
+
 jobs:
   drift:
     runs-on: ubuntu-latest
@@ -14,4 +18,17 @@ jobs:
         with:
           node-version: 22
       - name: Compare official OrcaTerm model table
+        continue-on-error: true
         run: node scripts/sync-models.mjs
+      - name: Refresh offline rate baseline
+        run: node scripts/sync-models.mjs --write
+      - name: Open PR with the new baseline
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: chore/model-rates
+          title: "chore: refresh OrcaTerm model rate baseline"
+          commit-message: "chore: refresh OrcaTerm model rate baseline"
+          body: |
+            The scheduled rainbow comparison found a model/rate change.
+            This PR refreshes `scripts/model-rates.json`; update `src/context.mjs`
+            and the README table if the diff shows a new or removed model.

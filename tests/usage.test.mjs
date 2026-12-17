@@ -182,6 +182,15 @@ test("parseBilling：用超了 remaining 也不为负", () => {
   assert.equal(window.unit, "积分")
 })
 
+test("parseBilling：quotaEndDate → resetsAt ISO", () => {
+  const [w] = parseBilling(
+    billingResponse([
+      { feature: "ai_credits", quotaLimit: 1000, quotaUsed: 1, quotaEndDate: "2027-01-01T00:00:00.000Z" },
+    ]),
+  )
+  assert.equal(w.resetsAt, "2027-01-01T00:00:00.000Z")
+})
+
 test("billingEndpoint/billingHeaders：链路决定域名与凭据位置", () => {
   const cookie = { kind: "cookie", token: "", uin: "o1", skey: "s1", p_uin: "", p_skey: "" }
   const oauth = { kind: "oauth", token: "tok", uin: "", skey: "", p_uin: "", p_skey: "" }

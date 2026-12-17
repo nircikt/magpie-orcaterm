@@ -119,7 +119,7 @@ export function parseBilling(payload) {
       remaining: Math.max(0, limit - used),
       limit,
       unit: "积分",
-      ...(Number.isFinite(resetAt) ? { resetAt } : {}),
+      ...(Number.isFinite(resetAt) ? { resetsAt: new Date(resetAt).toISOString() } : {}),
     },
   ]
 }
@@ -173,7 +173,7 @@ function fallbackUsage() {
 }
 
 function displayOf(window) {
-  const reset = window.resetAt ? ` · ${new Date(window.resetAt).toLocaleDateString("zh-CN")} 刷新` : ""
+  const reset = window.resetsAt ? ` · ${new Date(window.resetsAt).toLocaleDateString("zh-CN")} 刷新` : ""
   return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）${reset}`
 }
 

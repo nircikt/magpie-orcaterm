@@ -1,6 +1,6 @@
 {
   "package": "magpie-orcaterm",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "name": "orcaterm",
   "providers": [
     "orcaterm"
