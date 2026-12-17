@@ -411,6 +411,19 @@ test("流式：未闭合信封不把原始 taskCompletion JSON 漏给客户端",
   assert.equal(out.includes("taskCompletion"), false)
 })
 
+test("流式：信封键名只写到一半也不能漏出 action 片段", async () => {
+  const out = await readAll(
+    translateSse(
+      sseText(
+        { content: '{"act' },
+        { content: 'ion":"completion","taskCompletion":"答案"}' },
+      ),
+    ),
+  )
+  assert.equal(out.includes('{"act'), false)
+  assert.equal(contentOf(framesOf(out)), "答案")
+})
+
 test("流式：中段 429 用 error 帧收口，保留已有正文并停止", async () => {
   const out = await readAll(
     translateSse(sseText({ content: "hello" }, { code: 429, message: "Rate limit exceeded" })),

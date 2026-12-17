@@ -641,7 +641,8 @@ export async function httpFetch(input, init = {}) {
       }
 
       const budget = new AbortController()
-      const timer = setTimeout(() => budget.abort(), DIRECT_BUDGET_MS)
+      // 可重试的探测用 800ms 快速切代理；chat POST 只允许一次尝试，给足首包时间。
+      const timer = setTimeout(() => budget.abort(), noRetry ? 15_000 : DIRECT_BUDGET_MS)
       timer.unref?.()
       const signal =
         init?.signal && typeof AbortSignal.any === "function"

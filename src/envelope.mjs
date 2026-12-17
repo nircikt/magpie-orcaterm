@@ -283,6 +283,15 @@ export function stripAnswerEnvelope(text) {
  */
 export function trailingEnvelopeStart(text) {
   const raw = String(text ?? "")
+  const marker = '{"action":'
+  // 还没写到冒号/键名时，正则匹配不到；从后往前找 `{`，只要尾部是 marker 的前缀就扣住。
+  let brace = raw.lastIndexOf("{")
+  let guard = 0
+  while (brace >= 0 && guard++ < 32) {
+    const tail = raw.slice(brace).replace(/\s+/g, "").toLowerCase()
+    if (marker.startsWith(tail) || tail.startsWith(marker)) return brace
+    brace = raw.lastIndexOf("{", brace - 1)
+  }
   const pattern = /\{\s*"action"\s*:\s*"([a-z]*)"?/gi
   let match
   let last = -1
@@ -305,9 +314,10 @@ export function trailingEnvelopeStart(text) {
  */
 export function startsAsEnvelope(text) {
   const s = String(text ?? "").replace(/^\uFEFF/, "").trimStart()
-  if (/^\{\s*"action"\s*:/i.test(s)) return true
   // 围栏刚写出来、JSON 还没开始时也要先扣住，否则 ```json 会先流出去。
   if (/^```(?:json)?\s*$/i.test(s)) return true
-  return /^```(?:json)?\s*\{\s*"action"\s*:/i.test(s)
+  const body = s.replace(/^```(?:json)?\s*/i, "").replace(/\s+/g, "").toLowerCase()
+  const marker = '{"action":'
+  return marker.startsWith(body) || body.startsWith(marker)
 }
 
