@@ -689,6 +689,43 @@ export async function collectCompletion(
   return completion
 }
 
+/** 把已经聚合好的 chat.completion 转成 OpenAI SSE 文本流。 */
+export function completionToSse(completion, { includeUsage = false } = {}) {
+  const id = String(completion?.id ?? `chatcmpl-${randomUUID()}`)
+  const created = Number(completion?.created) || Math.floor(Date.now() / 1000)
+  const model = String(completion?.model ?? DEFAULT_MODEL)
+  const message = completion?.choices?.[0]?.message ?? {}
+  const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : ""
+  const content = typeof message.content === "string" ? message.content : ""
+  const action = typeof completion?.action === "string" ? completion.action : ""
+
+  const frame = (delta, finish = null, extra = {}) =>
+    `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta, finish_reason: finish, logprobs: null }],
+      ...extra,
+    })}\n\n`
+
+  let out = frame({ role: "assistant", content: "" })
+  if (reasoning) out += frame({ reasoning_content: reasoning })
+  if (content) out += frame({ content })
+  out += frame({}, "stop", action ? { action } : {})
+  if (includeUsage && completion?.usage && typeof completion.usage === "object") {
+    out += `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [],
+      usage: completion.usage,
+    })}\n\n`
+  }
+  return out + DONE_FRAME
+}
+
 // 兼容旧调用点 / 测试：信封解析的实现只有一个文件。
 export {
   detectAction,

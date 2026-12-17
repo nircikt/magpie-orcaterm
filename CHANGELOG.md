@@ -1,3 +1,10 @@
+## 0.8.1 — 2026-12-18
+
+- 流式请求改为先聚合上游完整响应：若只有 reasoning 没有最终答复，自动追加“只给最终答复”回灌重试，最多两次，成功后才输出 SSE。
+- 代价：流式首字节不再早于完整上游响应；换来的是 reasoning-only 自动恢复，不再把思考当答案或只返回 retryable error。
+- finish 帧继续携带 action；`content_rewritten` 保持原协议取舍。
+- 验证：268/268 tests、check 84/84、真机非流式与流式均 200。
+
 ## 0.8.0 — 2026-12-18
 
 - usage 窗口改用宿主认识的 `resetsAt` ISO 字段，`magpie quota` 现在能看到下次刷新日期。

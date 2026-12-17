@@ -64,7 +64,7 @@ import {
   requestWantsThinking,
 } from "../context.mjs"
 import { toUpstreamBody, trimTranscript } from "../body.mjs"
-import { collectCompletion, detectAction, estimateTokens, translateSse } from "../wire.mjs"
+import { collectCompletion, completionToSse, detectAction, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
@@ -708,30 +708,6 @@ async function handleChat(args, creds, state) {
     headers: action ? { "x-orcaterm-action": action } : {},
   })
 
-  if (prepared.stream) {
-    let sse
-    try {
-      sse = translateSse(upstreamResponse, {
-        model: prepared.model,
-        includeUsage: prepared.includeUsage,
-        includeReasoning: prepared.thinkingRequested,
-        promptTokens: prepared.promptTokens,
-      })
-    } catch (err) {
-      return errorResponse(502, redactUrl(`翻译上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })
-    }
-    const payload = typeof sse === "string" ? sse : sse.pipeThrough(new TextEncoderStream())
-    return new Response(payload, {
-      status: 200,
-      headers: {
-        "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-cache",
-        connection: "keep-alive",
-        ...extra,
-      },
-    })
-  }
-
   let completion
   try {
     completion = await collectCompletion(upstreamResponse, {
@@ -788,6 +764,20 @@ async function handleChat(args, creds, state) {
 
   const completionAction =
     typeof completion?.action === "string" ? String(completion.action).toLowerCase() : action
+
+  if (prepared.stream) {
+    const sse = completionToSse(completion, { includeUsage: prepared.includeUsage })
+    return new Response(sse, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+        ...actionHeaders(completionAction, prepared.ignoredParams),
+      },
+    })
+  }
+
   return jsonResponse(200, completion, actionHeaders(completionAction, prepared.ignoredParams))
 }
 

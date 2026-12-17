@@ -331,6 +331,21 @@ test("loader：非流式只有 reasoning 时回灌重试，第二次拿最终答
   assert.equal(calls.length, 2)
 })
 
+test("loader：流式只有 reasoning 时回灌重试，第二次才输出 SSE", async () => {
+  let call = 0
+  const calls = mockFetch(() => {
+    call += 1
+    return call === 1
+      ? sseResponse(`data: ${JSON.stringify({ reasoningContent: "我先想想" })}\n\n`)
+      : sseResponse(`data: ${JSON.stringify({ content: "最终答复" })}\n\ndata: [DONE]\n\n`)
+  })
+  const res = await makeLoader()({ ...BASIC_ARGS, stream: true })
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  assert.match(text, /最终答复/)
+  assert.equal(calls.length, 2)
+})
+
 test("loader：上游给 x-orcaterm-action 时透出给客户端（区分追问与最终答案）", async () => {
   mockFetch(() => sseResponse(SSE_BASIC, { "x-orcaterm-action": "review" }))
 
