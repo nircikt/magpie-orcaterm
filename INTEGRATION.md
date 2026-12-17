@@ -60,20 +60,15 @@ POST https://lightai.cloud.tencent.com/assistant/chat?name=orcaterm&mode=0&csrfC
 X-OrcaTerm-Action: ask | review | done
 ```
 
-### 1.5 工具桥接映射表 —— 来自 `bridge`
+### 1.5 工具桥接：明确不采用 —— 来自 `bridge` 的反面结论
 
-上游只认自己的原生工具名，注册不了自定义 function。三档：`off` / `safe`（默认）/ `all`。
+早期版本曾把客户端 `Bash` / `WebFetch` 映射到上游原生工具名，但上游请求体的
+`user.setting.tools` / `approvedTools` 始终为空，响应也没有被翻译成 OpenAI
+`tool_calls`。这条链路既不会真正执行工具，又会让客户端误以为模型有工具能力。
 
-| 客户端工具 | 上游原生工具 | 档位 |
-|---|---|---|
-| `Bash` | `execute_command` | safe |
-| `WebFetch` | `fetch` | safe |
-| `Read` | `remote_read` | all |
-| `Write` | `remote_write` | all |
-| `Grep` | `remote_grep` | all |
-
-`all` 要谨慎：上游这些工具作用于 **OrcaTerm 连接的远端主机**，不等于调用方本地文件系统。
-另需 `X-OrcaTerm-Unsupported-Tools` 如实列出上游没有的工具名。
+0.5.1 起删除整个工具桥：`tool_call` / `toolcall` 均为 `false`，`tools` /
+`tool_choice` 不注入，`action:"review"` 只转成可读说明。若将来要做本机工具，
+应另做插件内部 agent 执行循环，而不是恢复这条半截桥。
 
 ### 1.6 上下文裁剪的具体数值 —— 来自 `dsh`
 
@@ -106,7 +101,7 @@ magpie 侧对应做法：**429 响应必须带 `Retry-After`**，magpie 才会�
 2. `toUpstreamBody` 增加返回 `emphasisPrompt`（system + 工具清单），system 不再只拼 `input.input`。
 3. 凭据支持双链路：`{ kind: "oauth", accessToken }` 与 `{ kind: "cookie", uin, skey }`，
    loader 按 `kind` 决定 `Authorization: Bearer` 还是 `Cookie:`。
-4. 响应头透出 `X-OrcaTerm-Action`、`X-OrcaTerm-Bridge`、`X-OrcaTerm-Unsupported-Tools`。
+4. 响应头只透出 `X-OrcaTerm-Action`；工具桥相关头已删除。
 5. 裁剪：200k → 100k，keep 8，返回统计。
 6. 429 必带 `Retry-After`。
-7. 工具桥三档 `off/safe/all`，默认 `safe`，用 `ORCATERM_TOOLS_BRIDGE` 控制。
+7. 删除工具桥；provider 明确声明无工具能力。

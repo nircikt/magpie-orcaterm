@@ -36,7 +36,7 @@ ok("③ magpie 契约字段", pkg.magpie?.name === "orcaterm" && pkg.magpie?.max
 // 4) 错误分流：终局码 + 429 优先 + retry-after
 const errors = read("src/errors.mjs")
 const loader = read("src/hooks/loader.mjs")
-ok("④ 错误分流", ["SESSION_EXPIRED", "INVALID_REFRESH_TOKEN", "OAUTH_SESSION_REQUIRED", "TOKEN_EXPIRED"].every((s) => errors.includes(s)) && /!limited/.test(loader) && /retry-after/i.test(loader) && /MAX_FETCH_ATTEMPTS\s*=\s*1/.test(loader))
+ok("④ 错误分流", ["SESSION_EXPIRED", "INVALID_REFRESH_TOKEN", "OAUTH_SESSION_REQUIRED", "TOKEN_EXPIRED"].every((s) => errors.includes(s)) && /!limited/.test(loader) && /retry-after/i.test(loader) && !/for\s*\(let attempt/.test(loader) && /ORCATERM_STREAM_IDLE_MS/.test(loader))
 
 // 5) refresh 语义：JWT 排除 / refreshToken 分流 / kept / terminal
 const refresh = read("src/hooks/refresh.mjs")

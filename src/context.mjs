@@ -104,28 +104,17 @@ export const KEEP_RECENT_MESSAGES = 8
 export const MIN_REQUEST_INTERVAL_MS = 6000
 
 /**
- * 工具桥接档位（INTEGRATION §1.5）。
- *
- * 上游只认自己的原生工具名，客户端注册的自定义 function 一个都进不去；
- * 想让模型「调工具」只能映射到这五个原生名。三档：`off`（不桥接）/ `safe`（默认）/ `all`。
- *
- * ⚠ `all` 档要谨慎：`remote_read` / `remote_write` / `remote_grep` 作用于
- *   **OrcaTerm 连接的远端主机**，不是调用方本地磁盘。语义不等于同名客户端工具，
- *   所以默认只开 safe（Bash / WebFetch）。
+ * 请求是否显式开启思考。只有开了才允许把 reasoning_content 回传给客户端；
+ * 普通请求即使上游返回了思考，也必须丢弃。
  */
-export const TOOLS_BRIDGE = Object.freeze({
-  safe: Object.freeze({
-    Bash: "execute_command",
-    WebFetch: "fetch",
-  }),
-  all: Object.freeze({
-    Bash: "execute_command",
-    WebFetch: "fetch",
-    Read: "remote_read",
-    Write: "remote_write",
-    Grep: "remote_grep",
-  }),
-})
+export function requestWantsThinking(body) {
+  if (!body || typeof body !== "object") return false
+  const effort = String(body.reasoning_effort ?? "").trim().toLowerCase()
+  if (effort && !["none", "off", "false", "disabled", "minimal"].includes(effort)) return true
+  if (body.thinking === true || body.enable_thinking === true || body.enableThinking === true) return true
+  if (body.reasoning && typeof body.reasoning === "object" && body.reasoning.enabled === true) return true
+  return false
+}
 
 /**
  * 模型表：**只有这 9 个能对外暴露**。
@@ -319,8 +308,8 @@ export function staticModels() {
  *     （只写 `text: true` = 对图片/音频/视频「没表态」，magpie 会去 models.dev 投票）
  *   · `api.id` 必须是 wire id：漏了它 magpie 会把展示名当下标当模型 id 发上游
  *
- * 本 provider 全部 `toolcall: false`：上游**不执行**客户端工具，只回 `action:"review"`，
- * 工具由客户端在本机跑（SPEC §3）。声明 true 会让客户端把工具调用发出去然后等不到结果。
+ * 本 provider 全部 `toolcall: false`：上游**不执行**客户端工具，只回 `action:"review"`。
+ * 插件不提供工具桥；声明 true 会让客户端把工具调用发出去然后等不到结果。
  */
 export function providerModels() {
   /** @type {Record<string, object>} */

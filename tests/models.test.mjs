@@ -7,7 +7,7 @@
 //   · displayModelId 反向；未知原样返回
 //   · staticModels()（modalities 数组 + tool_call 下划线）与
 //     providerModels()（capabilities.input 对象 + toolcall 无下划线）**形状不能混**
-//   · 常量：CHAT_URL 带全参数、上限、裁剪阈值、限流间隔、工具桥映射
+//   · 常量：CHAT_URL 带全参数、上限、裁剪阈值、限流间隔、无工具能力
 //   · ICON 是 data:image/png;base64 的合法 PNG，且 ≤1MB
 //   · package.json 的 magpie 元数据与源码一致
 //
@@ -35,7 +35,6 @@ import {
   TRIM_TARGET_CHARS,
   KEEP_RECENT_MESSAGES,
   MIN_REQUEST_INTERVAL_MS,
-  TOOLS_BRIDGE,
   modelSpecs,
   canonicalModelId,
   displayModelId,
@@ -103,17 +102,12 @@ test("常量：对话 URL 必须带全参数（csrfCode 空值也要带）", () 
   assert.equal(MIN_REQUEST_INTERVAL_MS, 6000, "10 次/分钟 → 6000ms")
 })
 
-test("工具桥：safe 只开 Bash/WebFetch，all 再加三个 remote_*", () => {
-  assert.deepEqual(Object.keys(TOOLS_BRIDGE.safe).sort(), ["Bash", "WebFetch"])
-  assert.deepEqual(Object.keys(TOOLS_BRIDGE.all).sort(), ["Bash", "Grep", "Read", "WebFetch", "Write"])
-  assert.equal(TOOLS_BRIDGE.safe.Bash, "execute_command")
-  assert.equal(TOOLS_BRIDGE.safe.WebFetch, "fetch")
-  assert.equal(TOOLS_BRIDGE.all.Read, "remote_read")
-  assert.equal(TOOLS_BRIDGE.all.Write, "remote_write")
-  assert.equal(TOOLS_BRIDGE.all.Grep, "remote_grep")
-  // all ⊇ safe
-  for (const [name, upstream] of Object.entries(TOOLS_BRIDGE.safe)) {
-    assert.equal(TOOLS_BRIDGE.all[name], upstream)
+test("工具能力：两种 models 形状都明确声明 false，且不存在工具桥", () => {
+  for (const model of Object.values(staticModels())) {
+    assert.equal(model.tool_call, false)
+  }
+  for (const model of Object.values(providerModels())) {
+    assert.equal(model.capabilities.toolcall, false)
   }
 })
 

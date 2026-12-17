@@ -44,24 +44,8 @@ const UIN_RE = /^o?\d{4,}$/i
 const SKEY_RE = /^[^\s;"'\\]{8,512}$/
 const SKEY_PLACEHOLDER_RE = /^(?:x{3,}|skey|your[_-]?skey|placeholder|<.*>)$/i
 
-/**
- * 从 skey 派生 `csrfCode`（参考实现 ref-orcaterm 的算法，DJB2 变体）。
- *
- * 为什么带：ref-orcaterm 的 cookie 链路在 URL 里算好 `csrfCode=` 再打上游；
- * 我们的实现里一直是空值，对应着 magpie 里偶发的 5 秒 ECONNRESET。
- * 这是参考实现与我们的唯一结构性差异，先按它的配方补上，再用连测验证。
- *
- * 算法：h = 5381；h = h*33 + charCode(i)；取 h & 0x7fffffff。
- *
- * @param {string} [skey]
- * @returns {string} 空 skey 时返回 ""
- */
-export function csrfCode(skey) {
-  if (!skey) return ""
-  let h = 5381
-  for (let i = 0; i < skey.length; i++) h = ((h << 5) + h + skey.charCodeAt(i)) | 0
-  return String(h & 0x7fffffff)
-}
+/** csrfCode 只在 src/credential.mjs 实现一份；这里 re-export 保持旧调用点兼容。 */
+export { csrfCode } from "../credential.mjs"
 
 /** `__Secure-ot_session` 的值：`<uuid>.<43 字符 base64url>`，约 80 字符。 */
 const SESSION_VALUE_RE = /^[A-Za-z0-9_\-.]{16,4096}$/

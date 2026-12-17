@@ -1,3 +1,20 @@
+## 0.5.1 — 2026-12-18
+
+**协议解析与宿主健壮性收敛，删除半截工具桥。**
+
+- 删除客户端工具桥：`tool_call` / `toolcall` 均为 `false`，不再注入 `tools` 提示词、不再返回 `X-OrcaTerm-Bridge` / `X-OrcaTerm-Unsupported-Tools`，也不再把 `tool_calls` 历史伪装成可执行轮次。
+- 新增 `src/envelope.mjs` 作为唯一信封解析层：只认 `completion|ask|review|done` 且必须有控制字段；普通 JSON 代码块不再被误删；未闭合信封会从已写出的 `taskCompletion` / `question` 中救回正文，或明确报 `envelope_incomplete`，绝不把原始 JSON 漏给用户。
+- 流中错误帧（`{"code":429}`、鉴权信封、纯文本 `data:`）不再被静默丢弃，统一按 401/429/502 分类；已有正文时用 SSE error 帧收口，避免 200 假成功。
+- 普通请求丢弃 reasoning，只有请求显式开启思考时才回传 `reasoning_content`；只有思考没有正文时返回 `reasoning_only`，不再把思考当最终答案。
+- `fullContent` 前缀改写不再重发全文，避免 append-only 客户端拼出重复内容；非流式仍使用最终全文。
+- 增加 `ORCATERM_STREAM_IDLE_MS`（默认 120000ms）作为 socket 空闲超时，覆盖“连上但不发数据”。
+- 凭据解析收敛到 `src/credential.mjs`，删除 loader / usage / cookie 三处重复的 cookie、JWT、csrf 实现。
+- refresh 增加单飞：同一枚轮换 refreshToken 并发调用只消费一次；会话表满时改为淘汰最旧一条，不再整表清空。
+- 代理环境变量剥离改为引用计数，避免并发请求互相恢复；system 不再同时写 `emphasisPrompt` 和 `input.input`，transcript 分隔符碰撞会转义。
+- README 增加“不提供工具桥 / 不支持参数”的能力边界。
+
+验证：`node --test` 256/256、`node scripts/check.mjs` 全绿、`node scripts/verify-release.mjs` 七门全过。
+
 ## 0.5.0 — 2026-12-16
 
 **切换到积分制展示，移除 Free 字样。**

@@ -1,4 +1,4 @@
-> `0.5.0` · provider id `orcaterm`
+> `0.5.1` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -102,9 +102,12 @@ should only be used as a fallback.
 | QR / `__Secure-ot_session` | Short-lived access token, auto-refreshed | 权限面仅 OrcaTerm |
 | Console `uin` + `skey` | Session lifetime, no plugin refresh | Whole Tencent Cloud console |
 
-Responses expose `X-OrcaTerm-Action`, `X-OrcaTerm-Bridge` and
-`X-OrcaTerm-Unsupported-Tools`. Error envelopes include `NEED_UIN_AND_SKEY`,
+Responses expose `X-OrcaTerm-Action`. Error envelopes include `NEED_UIN_AND_SKEY`,
 `VERIFY_SKEY_UIN_FAILED`, `429` and `10050000`.
+
+这个 provider **不提供工具桥**：`tool_call` / `toolcall` 都是 `false`。客户端即使
+发来 `tools` / `tool_choice`，插件也不会注入工具提示词，不会把文本标记翻译成
+`tool_calls`。上游只可能返回 `action:"review"`，插件会把它转成可读说明。
 
 ## Privacy and compatibility
 
@@ -113,7 +116,11 @@ chat. The system prompt uses the undisclosed `emphasisPrompt` field; upstream do
 not execute client tools and only emits `action:"review"`. Images are supported by
 部分模型支持图片；上游协议会变，没有版本承诺。
 
+不支持 `temperature`、`top_p`、`stop`、`response_format`、`seed`、`tool_choice`
+等 OpenAI 参数；上游协议没有对应槽位，插件会忽略它们。需要稳定复现时请用提示词，
+不要依赖这些参数。
+
 Debugging switches: `ORCATERM_REFRESH_LEAD_MS`, `ORCATERM_CONTEXT_TOKENS`,
-`ORCATERM_TRIM_CHARS`, `ORCATERM_TOOLS_BRIDGE`, `ORCATERM_DEBUG_FILE`,
+`ORCATERM_TRIM_CHARS`, `ORCATERM_STREAM_IDLE_MS`, `ORCATERM_DEBUG_FILE`,
 `ORCATERM_MIN_INTERVAL_MS`, `ORCATERM_LOGIN_MODE`, `ORCATERM_LOGIN_DEBUG_FILE`,
 `ORCATERM_DIRECT_FETCH`, `ORCATERM_TRANSPORT`, `ORCATERM_STATE_DIR`.

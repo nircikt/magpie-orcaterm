@@ -105,6 +105,30 @@ test("oauth 且已过期 → 调 OAuthIssueAccessToken，合并出新 access/exp
   assert.notEqual(out.access, old.access)
 })
 
+test("同一枚 refreshToken 并发续期只消费一次（单飞）", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () =>
+        JSON.stringify({
+          data: { Response: { AccessToken: jwt({ userId: "u-42", exp: Math.floor(Date.now() / 1000) + 7200 }) } },
+        }),
+    }
+  }
+  const old = oauthCreds()
+  const [a, b] = await Promise.all([
+    refreshAccount(old, { fetchImpl }),
+    refreshAccount(old, { fetchImpl }),
+  ])
+  assert.equal(calls, 1, "轮换 refreshToken 不能被两个并发调用各消费一次")
+  assert.equal(a.access, b.access)
+})
+
 test("oauth 且 JWT 还有 2 小时 → 不动网络，原样返回", async () => {
   const fetchImpl = fakeFetch(() => {
     throw new Error("不该发请求")

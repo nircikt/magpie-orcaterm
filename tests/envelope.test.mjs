@@ -22,9 +22,11 @@ async function readAll(stream) {
   return out
 }
 
-test("isActionEnvelope：认 action（大小写都认），不认普通对象", () => {
-  assert.equal(isActionEnvelope({ action: "completion" }), true)
-  assert.equal(isActionEnvelope({ Action: "review" }), true)
+test("isActionEnvelope：只认已知 action + 控制字段，不认普通对象", () => {
+  assert.equal(isActionEnvelope({ action: "completion", taskCompletion: "x" }), true)
+  assert.equal(isActionEnvelope({ Action: "review", tool: { name: "x" } }), true)
+  assert.equal(isActionEnvelope({ action: "completion" }), false, "只有 action 没有控制字段不算")
+  assert.equal(isActionEnvelope({ action: "open", taskCompletion: "x" }), false, "未知 action 不算")
   assert.equal(isActionEnvelope({ foo: "bar" }), false)
   assert.equal(isActionEnvelope([]), false)
   assert.equal(isActionEnvelope(null), false)
@@ -50,6 +52,11 @@ test("stripTrailingEnvelope：正文 + 尾部信封 → 只留正文", () => {
 test("stripTrailingEnvelope：只有信封没有正文 → 不动（交给 unwrapAnswer）", () => {
   const only = ENV_OBJ("ORCA 42")
   assert.equal(stripTrailingEnvelope(only), only)
+})
+
+test("stripAnswerEnvelope：普通 JSON 代码块不能被当控制信封删掉", () => {
+  const code = '示例代码：\n```json\n{"action":"open","path":"/tmp"}\n```'
+  assert.equal(stripAnswerEnvelope(code), code)
 })
 
 test("stripAnswerEnvelope：两条路都能走通", () => {
@@ -154,7 +161,9 @@ test("unwrapAnswer：ask 信封 → 可读反问（不是原始 JSON）", () => 
 test("流式：ask 信封不会把 JSON 流给客户端，输出的是反问正文 + reasoning", async () => {
   const raw = JSON.stringify(ASK_OBJ)
   const frames = [{ content: raw.slice(0, 40) }, { content: raw.slice(40) }]
-  const out = await readAll(translateSse(sseResponse(frames), { model: "deepseek-v4-flash" }))
+  const out = await readAll(
+    translateSse(sseResponse(frames), { model: "deepseek-v4-flash", includeReasoning: true }),
+  )
   const parsed = out
     .split("\n\n")
     .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))

@@ -26,7 +26,7 @@
 //   —— 与 chatbox-bulk / loomy 的写法一致，卡片直接显示 display 文字。**不编任何数字**。
 
 import { CAPI_URL, OAUTH_BASE } from "../context.mjs"
-import { httpFetch } from "../net.mjs"
+import { credentialOf, csrfCode } from "../credential.mjs"
 
 export const BILLING_ACTION = "DescribeUserBillingStatus"
 
@@ -42,82 +42,8 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 const TIMEOUT_MS = 15_000
 
-/**
- * 上游 cookie 串 → `{ uin, skey, p_uin, p_skey }`。
- *
- * ⚠ 这里是 loader.mjs 里同名函数的**副本**：文件白名单不许新建共享模块，
- *   而 usage 不该为了一个 20 行的解析去 import 整个热路径（会把 wire/body 一起拖进来）。
- *   **两处必须同时改** —— 这是本次实现里唯一一处刻意的重复。
- */
-export function parseCookiePair(raw) {
-  const text = String(raw ?? "").trim()
-  if (!text) return null
-  const out = { uin: "", skey: "", p_uin: "", p_skey: "" }
-  for (const part of text.split(/[;&\s]+/)) {
-    const eq = part.indexOf("=")
-    if (eq <= 0) continue
-    const k = part.slice(0, eq).trim().toLowerCase()
-    const v = part.slice(eq + 1).trim()
-    if (k === "uin") out.uin = v
-    else if (k === "skey") out.skey = v
-    else if (k === "p_uin") out.p_uin = v
-    else if (k === "p_skey") out.p_skey = v
-  }
-  if (!out.uin && out.p_uin) out.uin = out.p_uin
-  if (!out.skey && out.p_skey) out.skey = out.p_skey
-  return out.uin || out.skey ? out : null
-}
-
-/** JWT 一律 `eyJ` 开头（base64url 的 `{"`），用来在没有 metadata.kind 时猜链路 */
-function looksLikeJwt(value) {
-  return /^eyJ[\w-]*\./.test(String(value ?? ""))
-}
-
-/**
- * creds → 归一凭据 `{ kind, token, uin, skey }`；连一个可用字段都没有 → null。
- *
- * 为什么要先看 `metadata.kind`：`/chat` **不认** Bearer ot_session（SPEC §1.2 实测），
- * 两条链路在协议上不通用，不能"哪个字段有就用哪个"。kind 缺失时才按形状推断：
- * `eyJ` 开头当 JWT，含 `uin=` 当 cookie 串。
- */
-export function credentialOf(auth) {
-  if (!auth || typeof auth !== "object") return null
-  const meta = auth.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
-  const access = String(auth.access ?? auth.key ?? meta.accessToken ?? "").trim()
-  const declared = String(meta.kind ?? "").trim().toLowerCase()
-
-  let kind = declared === "oauth" || declared === "cookie" ? declared : ""
-  if (!kind) {
-    if (looksLikeJwt(access)) kind = "oauth"
-    else if (meta.uin && meta.skey) kind = "cookie"
-    else {
-      const pair = parseCookiePair(access)
-      kind = pair?.uin && pair.skey ? "cookie" : access ? "oauth" : ""
-    }
-  }
-
-  if (kind === "oauth") {
-    const token = access || String(meta.accessToken ?? "").trim()
-    return token ? { kind: "oauth", token, uin: "", skey: "", p_uin: "", p_skey: "" } : null
-  }
-  if (kind === "cookie") {
-    const pair =
-      meta.uin && meta.skey
-        ? { uin: String(meta.uin), skey: String(meta.skey), p_uin: String(meta.p_uin ?? ""), p_skey: String(meta.p_skey ?? "") }
-        : parseCookiePair(access)
-    return pair?.skey ? { kind: "cookie", token: "", ...pair } : null
-  }
-  return null
-}
-
-/** 腾讯的 skey 派生 csrf：djb2 后取低 31 位（控制台 cookie 链路的业务接口要它） */
-export function csrfCode(skey) {
-  const text = String(skey ?? "")
-  if (!text) return ""
-  let h = 5381
-  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
-  return String(h & 0x7fffffff)
-}
+// 凭据解析只在 src/credential.mjs 一份；re-export 保持旧调用点兼容。
+export { credentialOf, csrfCode } from "../credential.mjs"
 
 /** 额度接口 URL（链路不同 → 域名不同；`t` 是防缓存的序号） */
 export function billingEndpoint(cred, now = Date.now()) {

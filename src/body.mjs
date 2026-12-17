@@ -3,9 +3,9 @@
 // 上游的形状（SPEC §1.1）只有「一个 input + 一段历史」，没有 system 字段，也没有多轮结构。
 // 所以这里的活儿是把 OpenAI 的 messages 压成它认的样子：
 //   · system/developer → 服务端高优先级槽位 `input.emphasisPrompt`（真正生效的地方）
-//                        + `input.input` 前缀（兜底：上游改形状时不至于整段人设消失）
+//                        + `input.input` 前缀（仅 emphasisPrompt 为空时兜底）
 //   · 历史            → 纯文本 transcript 写进 `input.input`（historyMessages 恒空）
-//   · 工具调用/结果    → 降级成文本轮次（上游不执行工具，SPEC §3）
+//   · 工具调用/结果    → 忽略（本 provider 不声明 tool_call / toolcall）
 //
 // ⚠ `input.id` 必须是 uuid v4：用 `in-`+hex 会被上游判 `Invalid inputId`。
 // ⚠ `historyMessages` 恒空：那个字段的条目类型在 `type` 而不是 `role`，填错上游在它自己
@@ -33,6 +33,15 @@ const HISTORY_CLOSE = "[end of earlier conversation]"
 
 /** 空输入也得给点东西：上游 `input.input` 为空会直接 400/空回复。 */
 const NO_INPUT_NOTE = "(no content was given; ask briefly what is needed)"
+
+/** 用户文本里如果出现同名分隔符，必须转义，避免伪造 transcript/system 边界。 */
+function scrubMarkers(text) {
+  return String(text ?? "")
+    .replaceAll(HISTORY_OPEN, "[earlier in this conversation (escaped)]")
+    .replaceAll(HISTORY_CLOSE, "[end of earlier conversation (escaped)]")
+    .replaceAll(SYSTEM_OPEN, "[system instructions (escaped)]")
+    .replaceAll(SYSTEM_CLOSE, "[end of system instructions (escaped)]")
+}
 
 const THINKING_BY_ID = new Map(modelSpecs().map((s) => [s.id, s.thinking]))
 
@@ -276,8 +285,7 @@ export function clampMaxTokens(value) {
  * OpenAI body → 上游 body。
  *
  * @param {any} body OpenAI 兼容请求体（`{ model, messages, ... }`）
- * @param {{ conversationId?: string, userId?: string, toolPrompt?: string }} options
- *   `toolPrompt` 是工具桥接清单（由 loader 生成），和 system 一起进 `emphasisPrompt`。
+ * @param {{ conversationId?: string, userId?: string }} options
  * @returns {{
  *   conversationId: string, user: object, input: object, stream: true, emphasisPrompt: string
  * }}
@@ -286,7 +294,7 @@ export function clampMaxTokens(value) {
  *   是因为腾讯这套接口对未知字段零容忍（额度接口多一个字段就回 `property xxx should not exist`），
  *   而 `JSON.stringify` 正是 loader 发给上游的那一步 —— 不可枚举就不会多发一份。
  */
-export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" } = {}) {
+export function toUpstreamBody(body, { conversationId, userId } = {}) {
   const rawMessages = Array.isArray(body?.messages) ? body.messages : []
   const { messages } = trimTranscript(rawMessages)
 
@@ -299,29 +307,17 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
     const role = message?.role ?? "user"
     if (isSystemRole(message)) continue
 
-    if (role === "tool") {
-      const text = textOf(message?.content).trim()
-      if (text) {
-        const id = message?.tool_call_id ?? ""
-        turns.push({ role: "user", kind: "tool", content: `[tool result ${id}]\n${text}` })
-      }
-      continue
-    }
+    // 本 provider 不声明 tool_call / toolcall：工具历史不参与上游协议。
+    // 直接客户端仍可能塞进来，这里忽略而不是伪装成可执行工具。
+    if (role === "tool") continue
 
     if (role === "assistant") {
       const text = textOf(message?.content).trim()
       if (text) turns.push({ role: "assistant", kind: "assistant", content: text })
-      const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
-      if (calls.length) {
-        const desc = calls
-          .map((c) => `${c?.function?.name ?? "tool"}(${c?.function?.arguments ?? ""})`)
-          .join("\n")
-        turns.push({ role: "assistant", kind: "call", content: `[called tool]\n${desc}` })
-      }
       continue
     }
 
-    turns.push({ role: "user", kind: "user", content: textOf(message?.content) })
+    turns.push({ role: "user", kind: "user", content: scrubMarkers(textOf(message?.content)) })
   }
 
   // 这一轮的「提问」落在哪条上：
@@ -330,7 +326,7 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
   // 其余全部当历史写进 transcript。上游没有结构化历史可用，这是唯一能保住上下文的办法。
   const last = turns.length - 1
   let inputIdx = -1
-  if (last >= 0 && (turns[last].kind === "tool" || turns[last].kind === "call")) {
+  if (last >= 0 && turns[last].kind === "tool") {
     inputIdx = last
   } else {
     for (let i = last; i >= 0; i--) {
@@ -347,19 +343,20 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
 
   const transcript = history
     .filter((t) => (t.content ?? "").trim())
-    .map((t) => `${t.role}: ${t.content.trim()}`)
+    .map((t) => `${t.role}: ${scrubMarkers(t.content).trim()}`)
   const transcriptPrefix = transcript.length
     ? `${HISTORY_OPEN}\n${transcript.join("\n")}\n${HISTORY_CLOSE}\n\n`
     : ""
 
-  // system 进 input.input 的那一份只是兜底 —— 真正的注入点是 emphasisPrompt。
+  // system 优先只走 emphasisPrompt；只有它为空时才把 system 拼进 input.input 兜底。
+  // 两处同时放会让上游看到两份 system，长会话里尤其容易干扰。
   const systemPrefix = systemText ? `${SYSTEM_OPEN}\n${systemText}\n${SYSTEM_CLOSE}\n\n` : ""
 
-  let content = systemPrefix + transcriptPrefix + (inputText ?? "")
-  if (!content.trim()) content = systemPrefix ? `${systemPrefix}${NO_INPUT_NOTE}` : NO_INPUT_NOTE
-
-  // 服务端高优先级槽位：system + 工具清单。空串是合法的（= 不注入）。
-  const emphasisPrompt = [systemText, String(toolPrompt ?? "").trim()].filter(Boolean).join("\n\n")
+  const emphasisPrompt = String(systemText ?? "").trim()
+  let content = (emphasisPrompt ? "" : systemPrefix) + transcriptPrefix + scrubMarkers(inputText ?? "")
+  if (!content.trim()) {
+    content = !emphasisPrompt && systemPrefix ? `${systemPrefix}${NO_INPUT_NOTE}` : NO_INPUT_NOTE
+  }
 
   const modelId = canonicalModelId(body?.model ?? DEFAULT_MODEL)
   const thinking = THINKING_BY_ID.get(modelId) ?? false

@@ -49,7 +49,7 @@
 //   两条链路的凭据在协议上不通用（SPEC §1.2 实测：/chat 不认 Bearer ot_session），
 //   所以不能「哪个字段有就用哪个」。
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
 
 import {
@@ -59,16 +59,16 @@ import {
   DEFAULT_MODEL,
   MAX_TOKENS_CAP,
   MIN_REQUEST_INTERVAL_MS,
-  TOOLS_BRIDGE,
   canonicalModelId,
   newConversationId,
+  requestWantsThinking,
 } from "../context.mjs"
 import { toUpstreamBody, trimTranscript } from "../body.mjs"
-import { collectCompletion, translateSse } from "../wire.mjs"
+import { collectCompletion, detectAction, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
-import { csrfCode } from "../login/cookie.mjs"
+import { authHeaders, credentialOf, csrfCode, parseCookiePair } from "../credential.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
@@ -135,126 +135,8 @@ function envNumber(name) {
 
 // redactUrl 由 errors.mjs 提供（SPEC 铁律 6）：抹掉 URL 查询串，避免 csrfCode 之类的派生凭据进日志
 
-/**
- * 上游 cookie 串 → `{ uin, skey, p_uin, p_skey }`。
- *
- * ⚠ 这是 usage.mjs 里同名函数的**副本**：文件白名单不许新建共享模块，
- *   而 usage 不该为 20 行解析去 import 整个热路径。**两处必须同时改**。
- */
-export function parseCookiePair(raw) {
-  const text = String(raw ?? "").trim()
-  if (!text) return null
-  const out = { uin: "", skey: "", p_uin: "", p_skey: "" }
-  for (const part of text.split(/[;&\s]+/)) {
-    const eq = part.indexOf("=")
-    if (eq <= 0) continue
-    const k = part.slice(0, eq).trim().toLowerCase()
-    const v = part.slice(eq + 1).trim()
-    if (k === "uin") out.uin = v
-    else if (k === "skey") out.skey = v
-    else if (k === "p_uin") out.p_uin = v
-    else if (k === "p_skey") out.p_skey = v
-  }
-  if (!out.uin && out.p_uin) out.uin = out.p_uin
-  if (!out.skey && out.p_skey) out.skey = out.p_skey
-  return out.uin || out.skey ? out : null
-}
-
-/** JWT 一律 `eyJ` 开头（base64url 的 `{"`） */
-function looksLikeJwt(value) {
-  return /^eyJ[\w-]*\./.test(String(value ?? ""))
-}
-
-/**
- * 账号分桶 key。
- *
- * 为什么要哈希：这个 key 会进 pacer 的 Map，出错时也可能进日志/报错文案。
- * 把 uin/skey/token 直接当 key 等于把凭据抄了一份到内存表和错误信息里（SPEC §5.5）。
- * 用 sha256 前 16 位，同一账号稳定、不落明文。
- */
-function bucketKey(kind, material) {
-  return createHash("sha256").update(`${kind}:${String(material ?? "")}`).digest("hex").slice(0, 16)
-}
-
-/**
- * creds → 归一凭据；一个可用字段都没有 → null（= 未登录）。
- *
- * 形状（SPEC §4「loaderHook 拿到的 creds 形状」）：
- *   { type:"success", access, refresh, expires, accountId, uid,
- *     metadata: { kind:"oauth"|"cookie", openid?, uin?, skey? } }
- *
- * kind 缺失时按形状推断：`eyJ…` → oauth；含 `uin=`/`skey=` → cookie。
- */
-export function credentialOf(auth) {
-  if (!auth || typeof auth !== "object") return null
-  const meta = auth.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
-  const access = String(auth.access ?? auth.key ?? meta.accessToken ?? "").trim()
-  const declared = String(meta.kind ?? "").trim().toLowerCase()
-
-  let kind = declared === "oauth" || declared === "cookie" ? declared : ""
-  if (!kind) {
-    if (looksLikeJwt(access)) kind = "oauth"
-    else if (meta.uin && meta.skey) kind = "cookie"
-    else {
-      const pair = parseCookiePair(access)
-      kind = pair?.uin && pair.skey ? "cookie" : access ? "oauth" : ""
-    }
-  }
-
-  if (kind === "oauth") {
-    const token = access || String(meta.accessToken ?? "").trim()
-    if (!token) return null
-    return {
-      kind,
-      token,
-      uin: "",
-      skey: "",
-      p_uin: "",
-      p_skey: "",
-      identity: String(meta.openid ?? auth.uid ?? auth.accountId ?? ""),
-      key: bucketKey("oauth", token),
-    }
-  }
-  if (kind === "cookie") {
-    const pair =
-      meta.uin && meta.skey
-        ? {
-            uin: String(meta.uin),
-            skey: String(meta.skey),
-            p_uin: String(meta.p_uin ?? ""),
-            p_skey: String(meta.p_skey ?? ""),
-          }
-        : parseCookiePair(access)
-    if (!pair?.skey) return null
-    return {
-      kind,
-      token: "",
-      uin: pair.uin,
-      skey: pair.skey,
-      p_uin: pair.p_uin ?? "",
-      p_skey: pair.p_skey ?? "",
-      identity: String(meta.openid ?? auth.uid ?? pair.uin ?? ""),
-      key: bucketKey("cookie", `${pair.uin}:${pair.skey}`),
-    }
-  }
-  return null
-}
-
-/**
- * 归一凭据 → 上游鉴权头。
- *
- * ⚠ cookie 链路必须 uin + skey **成对**且都真实（SPEC §1.2）：
- *   只有 skey / 只有 p_uin+p_skey → NEED_UIN_AND_SKEY；假 skey → VERIFY_SKEY_UIN_FAILED。
- *   所以这里不造占位 uin。
- */
-export function authHeaders(cred) {
-  if (!cred) return {}
-  if (cred.kind === "oauth") return { authorization: `Bearer ${cred.token}` }
-  const parts = [`uin=${cred.uin}`, `skey=${cred.skey}`]
-  if (cred.p_skey) parts.push(`p_skey=${cred.p_skey}`)
-  if (cred.p_uin) parts.push(`p_uin=${cred.p_uin}`)
-  return { cookie: parts.join("; ") }
-}
+// 凭据解析只在 src/credential.mjs 一份；这里 re-export 保持旧测试/调用点兼容。
+export { authHeaders, credentialOf, parseCookiePair } from "../credential.mjs"
 
 /** 消息正文的纯文本（用于估算 transcript 字符数）*/
 function textOf(content) {
@@ -269,59 +151,6 @@ function transcriptChars(messages) {
   let total = 0
   for (const message of messages) total += textOf(message?.content).length + 8 // +8 粗算 role/分隔开销
   return total
-}
-
-// ── 工具桥（三档，默认 safe）──────────────────────────────────────────
-
-/**
- * 客户端工具 → 上游原生工具（表在 context.mjs，改范围去那里改）。
- *
- * ⚠ 上游**不执行**客户端声明的 function call，只认自己那套原生工具名
- *   （SPEC §3：工具执行降级成文本，工具由客户端在本机跑）。所以这里做的是
- *   「告诉模型上游有哪些原生工具，由客户端负责把原生工具信封翻译回本地执行」。
- *
- * ⚠ `all` 档默认关闭的原因：上游这些工具作用于 **OrcaTerm 连接的远端主机**，
- *   不等于调用方本地文件系统。把 Read/Write/Grep 桥过去，模型会以为自己在改本地文件，
- *   实际动的是远端机器 —— 这种"差一个语义"的破坏性操作不该是默认值。
- */
-const TOOL_BRIDGE = TOOLS_BRIDGE ?? {}
-
-/** `ORCATERM_TOOLS_BRIDGE`：off / safe（默认）/ all */
-export function bridgeLevel(raw = process.env.ORCATERM_TOOLS_BRIDGE) {
-  const text = String(raw ?? "").trim().toLowerCase()
-  if (text === "all") return "all"
-  if (text === "off" || text === "0" || text === "false" || text === "none") return "off"
-  return "safe"
-}
-
-/** 工具清单 → 桥接计划（每条都给出来源，客户端靠它回译）*/
-function buildToolPrompt(mapped) {
-  if (!mapped.length) return ""
-  return [
-    "以下是本次会话可用的上游原生工具（它们作用于 OrcaTerm 连接的远端主机，不是调用方本机）：",
-    ...mapped.map((m) => `- ${m.to}：对应调用方的 ${m.from} 工具`),
-    "需要执行时请按上游原生工具信封调用，不要输出 OpenAI function call。",
-  ].join("\n")
-}
-
-/**
- * @param {any} tools OpenAI `tools[]`
- * @param {string} [level]
- * @returns {{ level: string, mapped: Array<{from: string, to: string}>, unsupported: string[], toolPrompt: string }}
- */
-export function bridgePlan(tools, level = bridgeLevel()) {
-  const names = (Array.isArray(tools) ? tools : [])
-    .map((tool) => String(tool?.function?.name ?? tool?.name ?? "").trim())
-    .filter(Boolean)
-  const map = level === "off" ? {} : (TOOL_BRIDGE[level] ?? {})
-  const mapped = []
-  const unsupported = []
-  for (const name of names) {
-    const target = map[name]
-    if (target) mapped.push({ from: name, to: target })
-    else unsupported.push(name)
-  }
-  return { level, mapped, unsupported, toolPrompt: buildToolPrompt(mapped) }
 }
 
 // ── 请求构造 ─────────────────────────────────────────────────────────
@@ -358,12 +187,18 @@ export function prepareChat(args = {}) {
     }
   }
 
-  const bridge = bridgePlan(body.tools)
+  // 本 provider 不声明工具能力：客户端即使发来 tools/tool_choice 也不注入、
+  // 不伪装成 native tool，更不把文本标记翻译成 tool_calls。
+  delete body.tools
+  delete body.tool_choice
+  delete body.functions
+  delete body.function_call
+
   return {
     model,
     body,
     dropped,
-    bridge,
+    thinkingRequested: requestWantsThinking(body),
     stream: body.stream === true || body.stream === "true",
     includeUsage: body?.stream_options?.include_usage === true,
   }
@@ -373,8 +208,17 @@ export function prepareChat(args = {}) {
 function sessionFor(sessions, key, sessionId) {
   const mapKey = `${key}:${String(sessionId ?? "").trim() || "default"}`
   let session = sessions.get(mapKey)
+  if (session) {
+    // 命中即移到队尾，满表时淘汰的才是真正最久未用的会话。
+    sessions.delete(mapKey)
+    sessions.set(mapKey, session)
+    return session
+  }
   if (!session) {
-    if (sessions.size >= SESSION_CAP) sessions.clear()
+    if (sessions.size >= SESSION_CAP) {
+      const oldest = sessions.keys().next().value
+      if (oldest) sessions.delete(oldest)
+    }
     session = { conversationId: newConversationId() }
     sessions.set(mapKey, session)
   }
@@ -386,7 +230,6 @@ function buildUpstream(prepared, session, cred) {
   const upstream = toUpstreamBody(prepared.body, {
     conversationId: session.conversationId,
     userId: String(cred?.identity ?? ""),
-    toolPrompt: prepared.bridge.toolPrompt,
   })
   const out = upstream && typeof upstream === "object" ? upstream : {}
 
@@ -568,8 +411,7 @@ export function headKind(text) {
  * 旧版只认 ask|review|done，把最常见的 completion 漏掉了。
  */
 export function actionOf(text) {
-  const match = /"action"\s*:\s*"?\s*(completion|ask|review|done)\b/i.exec(String(text ?? ""))
-  return match ? match[1].toLowerCase() : ""
+  return detectAction(text)
 }
 
 /**
@@ -692,17 +534,12 @@ function hasVisibleContent(completion) {
   const choice = Array.isArray(completion?.choices) ? completion.choices[0] : null
   const message = choice?.message ?? {}
   const content = typeof message.content === "string" ? message.content : ""
-  const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : ""
   const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-  return content.trim() !== "" || reasoning.trim() !== "" || toolCalls.length > 0
+  return content.trim() !== "" || toolCalls.length > 0
 }
 
-function bridgeHeaders(bridge, action) {
-  const headers = {}
-  if (bridge?.level) headers["x-orcaterm-bridge"] = bridge.level
-  if (bridge?.unsupported?.length) headers["x-orcaterm-unsupported-tools"] = bridge.unsupported.join(",")
-  if (action) headers["x-orcaterm-action"] = action
-  return headers
+function actionHeaders(action) {
+  return action ? { "x-orcaterm-action": action } : {}
 }
 
 /** `init.body` 可能是字符串 / 字节 / 对象（magpie 传的是 JSON 字符串）*/
@@ -781,41 +618,37 @@ async function handleChat(args, creds, state) {
     /csrfCode=[^&]*/,
     `csrfCode=${cred.kind === "cookie" ? csrfCode(cred.skey) : ""}`,
   )
-  // GET /models 等计费 POST 之外已核实的只读路才允许连接级自动重试；
-  // chat POST 一律关重试（保守策略），避免重发产生双倍计费/副作用。
-  const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
-  void RETRYABLE // 保留给将来只读 GET 出口复用；chat POST 路径绝不进入重试分支
-  const MAX_FETCH_ATTEMPTS = 1 // chat POST：绝不连接级自动重试
-  for (let attempt = 1; ; attempt++) {
-    try {
-      if (process.env.ORCATERM_DEBUG_FILE) {
-        debugLog(
-          `fetch attempt=${attempt} url=${chatUrl.split("?")[0]} bodyBytes=${JSON.stringify(upstream).length} ` +
-            `stream=${JSON.stringify(upstream).includes('"stream":true')} ` +
-            `headers=${Object.keys(headers).join(",")} cookieLen=${String(headers.cookie ?? "").length} ` +
-            `signalAborted=${Boolean(signal?.aborted)}`,
-        )
-      }
-      res = await httpFetch(chatUrl, {
-        method: "POST",
-        // ⚠ 不要加 connection: close —— 实测它对 ECONNRESET 没有帮助，
-        //   却让 node:https 的 keepAlive agent 失效、每次请求多一次 TLS 握手
-        //   （2026-12-02 用户实测「很久不出字」，一部分就是每次重握手的开销）。
-        headers,
-        body: JSON.stringify(upstream),
-        signal,
-      })
-      break
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") {
-        return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
-      }
-      debugLog(`fetch threw attempt=${attempt} name=${err?.name} msg=${String(err?.message ?? err).slice(0, 300)}`)
-      // chat POST 不重试：任何网络错误都直接 502，把决定权交回宿主/用户。
-      return errorResponse(502, redactUrl(`连接 OrcaTerm 失败（attempt=${attempt}/${MAX_FETCH_ATTEMPTS} · build=r4）：${err?.message ?? err}`), {
-        code: "upstream_unreachable",
-      })
+  // chat POST 绝不连接级自动重试（重发 = 双倍计费/副作用）。
+  // timeoutMs 是 socket 空闲超时：连接阶段和响应间隔都算，覆盖“上游连上但不发数据”。
+  const streamIdleMs = Math.min(envNumber("ORCATERM_STREAM_IDLE_MS") ?? 120_000, 2_147_483_647)
+  try {
+    if (process.env.ORCATERM_DEBUG_FILE) {
+      debugLog(
+        `fetch url=${chatUrl.split("?")[0]} bodyBytes=${JSON.stringify(upstream).length} ` +
+          `stream=${JSON.stringify(upstream).includes('"stream":true')} ` +
+          `headers=${Object.keys(headers).join(",")} cookieLen=${String(headers.cookie ?? "").length} ` +
+          `signalAborted=${Boolean(signal?.aborted)} idleMs=${streamIdleMs}`,
+      )
     }
+    res = await httpFetch(chatUrl, {
+      method: "POST",
+      // ⚠ 不要加 connection: close —— 实测它对 ECONNRESET 没有帮助，
+      //   却让 node:https 的 keepAlive agent 失效、每次请求多一次 TLS 握手
+      //   （2026-12-02 用户实测「很久不出字」，一部分就是每次重握手的开销）。
+      headers,
+      body: JSON.stringify(upstream),
+      signal,
+      timeoutMs: streamIdleMs,
+    })
+  } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") {
+      return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+    }
+    debugLog(`fetch threw name=${err?.name} msg=${String(err?.message ?? err).slice(0, 300)}`)
+    // chat POST 不重试：任何网络错误都直接 502，把决定权交回宿主/用户。
+    return errorResponse(502, redactUrl(`连接 OrcaTerm 失败：${err?.message ?? err}`), {
+      code: "upstream_unreachable",
+    })
   }
 
   if (!res || typeof res !== "object") {
@@ -848,7 +681,7 @@ async function handleChat(args, creds, state) {
     const payload = parseUpstreamText(text)
     // 极少数代理层会直出 JSON 补全体：有 choices 就原样透传
     if (payload && typeof payload === "object" && Array.isArray(payload.choices)) {
-      return jsonResponse(200, payload, bridgeHeaders(prepared.bridge, actionOf(text)))
+      return jsonResponse(200, payload, actionHeaders(actionOf(text)))
     }
     return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit, retryAfterSec: retryAfterSecOf(res, text) })
   }
@@ -872,7 +705,7 @@ async function handleChat(args, creds, state) {
   // 所以必须在开始消费流**之前**定下来 —— 流式响应一旦开写就没法补头了。
   const headerAction = String(res.headers?.get?.("x-orcaterm-action") ?? "").trim().toLowerCase()
   const action = /^(ask|review|done)$/.test(headerAction) ? headerAction : actionOf(peeked.head)
-  const extra = bridgeHeaders(prepared.bridge, action)
+  const extra = actionHeaders(action)
 
   // wire 的 onAction 是从「上游响应对象的 headers」上读的（见 wire.notifyAction），
   // 所以这里把「偷看过的字节流 + 意图头」重新包成一个 Response 交给它。
@@ -886,6 +719,7 @@ async function handleChat(args, creds, state) {
       sse = translateSse(upstreamResponse, {
         model: prepared.model,
         includeUsage: prepared.includeUsage,
+        includeReasoning: prepared.thinkingRequested,
       })
     } catch (err) {
       return errorResponse(502, redactUrl(`翻译上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })
@@ -904,7 +738,11 @@ async function handleChat(args, creds, state) {
 
   let completion
   try {
-    completion = await collectCompletion(upstreamResponse, { model: prepared.model })
+    completion = await collectCompletion(upstreamResponse, {
+      model: prepared.model,
+      includeUsage: prepared.includeUsage,
+      includeReasoning: prepared.thinkingRequested,
+    })
   } catch (err) {
     if (signal?.aborted) return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
     // collectCompletion 在「空流 / 只有结束标记 / 流里 [ERROR]」时会带 statusCode 抛出来，
@@ -920,7 +758,9 @@ async function handleChat(args, creds, state) {
         ...(status429 ? { retryAfterSec: retryAfterSecOf(res, "") } : {}),
       })
     }
-    return errorResponse(502, redactUrl(`聚合上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })
+    return errorResponse(502, redactUrl(`聚合上游 SSE 失败：${err?.message ?? err}`), {
+      code: typeof err?.code === "string" && err.code ? err.code : "wire_error",
+    })
   }
 
   if (!hasVisibleContent(completion)) {
@@ -931,7 +771,7 @@ async function handleChat(args, creds, state) {
 
   const completionAction =
     typeof completion?.action === "string" ? String(completion.action).toLowerCase() : action
-  return jsonResponse(200, completion, bridgeHeaders(prepared.bridge, completionAction))
+  return jsonResponse(200, completion, actionHeaders(completionAction))
 }
 
 /**
@@ -1020,4 +860,4 @@ export function loaderHook(input = {}, options = {}) {
 }
 
 // 供测试引用（不是钩子）
-export const _internal = { TOOL_BRIDGE, PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }
+export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }

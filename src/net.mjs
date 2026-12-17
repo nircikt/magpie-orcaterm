@@ -34,9 +34,11 @@ const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "A
 
 /** @type {Record<string, string | undefined> | null} */
 let saved = null
+let stripDepth = 0
 
 export function stripProxyEnv() {
-  if (saved) return
+  stripDepth += 1
+  if (stripDepth > 1) return
   saved = {}
   for (const k of PROXY_KEYS) {
     saved[k] = process.env[k]
@@ -45,6 +47,9 @@ export function stripProxyEnv() {
 }
 
 export function restoreProxyEnv() {
+  if (stripDepth <= 0) return
+  stripDepth -= 1
+  if (stripDepth > 0) return
   if (!saved) return
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k]
@@ -467,7 +472,8 @@ export function __setHttpFetchForTest(fn) {
 
 /**
  * @param {string | URL | { url?: string, method?: string }} input
- * @param {{ method?: string, headers?: unknown, body?: unknown, signal?: AbortSignal }} [init]
+ * @param {{ method?: string, headers?: unknown, body?: unknown, signal?: AbortSignal,
+ *           timeoutMs?: number }} [init]
  * @returns {Promise<any>}
  */
 // ── 域名 → IP 缓存（DoH 经代理解析一次，之后直连 IP）────────────────────────
@@ -601,6 +607,7 @@ export async function httpFetch(input, init = {}) {
   if (directTransport() === "fetch") return directFetch(input, init)
   const url = typeof input === "string" ? input : input?.url ?? String(input)
   const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
+  const timeoutMs = Number(init?.timeoutMs) > 0 ? Number(init.timeoutMs) : 0
 
   const s = readState()
   const sticky = Number(s.until) > Date.now() ? s.prefer : ""
@@ -615,7 +622,12 @@ export async function httpFetch(input, init = {}) {
     for (const via of order) {
       if (via === "proxy") {
         try {
-          const r = await globalThis.fetch(input, init)
+          const timeoutSignal = timeoutMs ? AbortSignal.timeout(timeoutMs) : null
+          const proxySignal =
+            timeoutSignal && init?.signal && typeof AbortSignal.any === "function"
+              ? AbortSignal.any([init.signal, timeoutSignal])
+              : timeoutSignal ?? init?.signal
+          const r = await globalThis.fetch(input, { ...init, signal: proxySignal })
           noteResult("proxy", true)
           return r
         } catch (err) {
@@ -646,6 +658,7 @@ export async function httpFetch(input, init = {}) {
           body: init?.body ?? null,
           signal,
           connectHost: ip || undefined,
+          timeoutMs,
         })
         noteResult("direct", true)
         return r

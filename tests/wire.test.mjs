@@ -79,6 +79,7 @@ const chunks = (frames) => frames.filter((f) => typeof f === "object")
 const deltas = (frames) => chunks(frames).map((f) => f.choices?.[0]?.delta ?? {})
 const contentOf = (frames) => deltas(frames).map((d) => d.content ?? "").join("")
 const reasoningOf = (frames) => deltas(frames).map((d) => d.reasoning_content ?? "").join("")
+const errorOf = (frames) => chunks(frames).find((f) => f.error)?.error ?? null
 
 test("content 是增量：逐帧透传，不改写", async () => {
   const out = await readAll(
@@ -99,7 +100,9 @@ test("content 是增量：逐帧透传，不改写", async () => {
 
 test("reasoningContent 是思考增量：走 reasoning_content，不混进正文", async () => {
   const out = await readAll(
-    translateSse(sseText({ reasoningContent: "先想" }, { reasoningContent: "一下" }, { content: "答案" })),
+    translateSse(sseText({ reasoningContent: "先想" }, { reasoningContent: "一下" }, { content: "答案" }), {
+      includeReasoning: true,
+    }),
   )
   const frames = framesOf(out)
   assert.equal(reasoningOf(frames), "先想一下")
@@ -107,7 +110,11 @@ test("reasoningContent 是思考增量：走 reasoning_content，不混进正文
 })
 
 test("reasoning: true 只是布尔标记，不能被当成正文发出去", async () => {
-  const out = await readAll(translateSse(sseText({ reasoning: true, reasoningContent: "想" }, { content: "答" })))
+  const out = await readAll(
+    translateSse(sseText({ reasoning: true, reasoningContent: "想" }, { content: "答" }), {
+      includeReasoning: true,
+    }),
+  )
   const frames = framesOf(out)
   assert.equal(reasoningOf(frames), "想")
   assert.equal(contentOf(frames), "答")
@@ -126,10 +133,11 @@ test("fullContent 是累计全文：换算成增量，绝不重复输出", async
   assert.equal(contentOf(frames), "abc", "拼起来必须等于全文，不能重复")
 })
 
-test("fullContent 改写前缀时整段重发（不能把两半拼成乱码）", async () => {
+test("fullContent 改写前缀时不重发全文（append-only 流不能重复）", async () => {
   const out = await readAll(translateSse(sseText({ fullContent: "abc" }, { fullContent: "xyzw" })))
   const frames = framesOf(out)
-  assert.deepEqual(deltas(frames).map((d) => d.content).filter(Boolean), ["abc", "xyzw"])
+  assert.deepEqual(deltas(frames).map((d) => d.content).filter(Boolean), ["abc"])
+  assert.equal(contentOf(frames), "abc", "宁可少一段，也不能把 abcxyzw 拼给客户端")
 })
 
 test("同一帧既有 content 又有 fullContent：以 fullContent 为准", async () => {
@@ -174,96 +182,65 @@ test("上游不发 [DONE] 就关流：收尾补 finish_reason 与 [DONE]", async
   assert.equal(contentOf(frames), "半句话")
 })
 
-test("只有思考没有正文：思考当正文补发，客户端不至于看到空白", async () => {
-  const out = await readAll(translateSse(sseText({ reasoningContent: "我想完了但没说" })))
+test("只有思考没有正文：不回传思考，明确 error 帧", async () => {
+  const out = await readAll(
+    translateSse(sseText({ reasoningContent: "我想完了但没说" }), { includeReasoning: true }),
+  )
   const frames = framesOf(out)
-  assert.equal(contentOf(frames), "我想完了但没说")
-  assert.equal(chunks(frames).at(-1).choices[0].finish_reason, "stop")
+  assert.equal(contentOf(frames), "")
+  assert.match(errorOf(frames)?.message ?? "", /只返回了思考/)
+  assert.equal(chunks(frames).at(-1).choices[0].finish_reason, "error")
 })
 
-test("HTTP 200 + HTML 登录页：显式错误，不许静默空回复", async () => {
+test("HTTP 200 + HTML 登录页：SSE error 帧，不静默空回复", async () => {
   const html = "<!DOCTYPE html><html><body>请先登录腾讯云控制台</body></html>"
-  const stream = translateSse(html)
-  await assert.rejects(
-    () => readAll(stream),
-    (err) => {
-      assert.match(err.message, /非 SSE/)
-      assert.match(err.message, /请先登录/, "登录页里的可读文本要能看见")
-      assert.equal(err.statusCode, 502)
-      assert.equal(err.type, "upstream_error")
-      return true
-    },
-  )
+  const frames = framesOf(await readAll(translateSse(html)))
+  assert.match(errorOf(frames)?.message ?? "", /非 SSE/)
+  assert.match(errorOf(frames)?.message ?? "", /请先登录/)
+  assert.equal(errorOf(frames)?.type, "upstream_error")
 })
 
-test("HTTP 200 + 纯文本错误：显式错误", async () => {
-  const stream = translateSse("you are not allowed to call this model")
-  await assert.rejects(
-    () => readAll(stream),
-    (err) => {
-      assert.match(err.message, /not allowed/)
-      assert.equal(err.statusCode, 502)
-      return true
-    },
-  )
+test("HTTP 200 + 纯文本错误：SSE error 帧", async () => {
+  const frames = framesOf(await readAll(translateSse("you are not allowed to call this model")))
+  assert.match(errorOf(frames)?.message ?? "", /not allowed/)
+  assert.equal(errorOf(frames)?.type, "upstream_error")
 })
 
 test("HTTP 200 + {\"code\":429}：归一成 429（magpie 才会换号）", async () => {
   const body = JSON.stringify({ code: 429, message: "Rate limit exceeded: chat-rpm" })
-  await assert.rejects(
-    () => readAll(translateSse(body)),
-    (err) => {
-      assert.equal(err.statusCode, 429)
-      assert.equal(err.type, "rate_limit_error")
-      assert.match(err.message, /Rate limit/)
-      return true
-    },
-  )
+  const frames = framesOf(await readAll(translateSse(body)))
+  assert.equal(errorOf(frames)?.code, 429)
+  assert.equal(errorOf(frames)?.type, "rate_limit_error")
+  assert.match(errorOf(frames)?.message ?? "", /Rate limit/)
 })
 
 test("HTTP 200 + NEED_UIN_AND_SKEY：归一成 401 + signIn expired", async () => {
   const body = JSON.stringify({ code: 500, message: "NEED_UIN_AND_SKEY" })
-  await assert.rejects(
-    () => readAll(translateSse(body)),
-    (err) => {
-      assert.equal(err.statusCode, 401)
-      assert.equal(err.type, "authentication_error")
-      assert.equal(err.signIn, "expired")
-      return true
-    },
-  )
+  const frames = framesOf(await readAll(translateSse(body)))
+  assert.equal(errorOf(frames)?.type, "authentication_error")
+  assert.equal(errorOf(frames)?.code, "sign_in_expired")
 })
 
 test("data: [ERROR] 帧（额度用完）：归一成 429", async () => {
   const text = "data: [ERROR]: 本月 AI 问答额度已用完\n\n"
-  await assert.rejects(
-    () => readAll(translateSse(text)),
-    (err) => {
-      assert.equal(err.statusCode, 429)
-      assert.match(err.message, /额度已用完/)
-      return true
-    },
-  )
+  const frames = framesOf(await readAll(translateSse(text)))
+  assert.equal(errorOf(frames)?.code, 429)
+  assert.match(errorOf(frames)?.message ?? "", /额度已用完/)
 })
 
-test("空响应：显式报错（不是空的 200 回答）", async () => {
-  await assert.rejects(
-    () => readAll(translateSse("")),
-    (err) => {
-      assert.match(err.message, /空响应/)
-      return true
-    },
-  )
+test("纯文本 data: 帧：当上游错误，不静默丢掉", async () => {
+  const frames = framesOf(await readAll(translateSse("data: upstream is overloaded\n\n")))
+  assert.match(errorOf(frames)?.message ?? "", /overloaded/)
 })
 
-test("只有 [DONE] 没有正文：显式报错", async () => {
-  await assert.rejects(
-    () => readAll(translateSse("data: [DONE]\n\n")),
-    (err) => {
-      assert.match(err.message, /空回复|没有正文/)
-      return true
-    },
-  )
+test("空响应：SSE error 帧（不是空的 200 回答）", async () => {
+  const frames = framesOf(await readAll(translateSse("")))
+  assert.match(errorOf(frames)?.message ?? "", /空响应/)
+})
+
+test("只有 [DONE] 没有正文：SSE error 帧", async () => {
+  const frames = framesOf(await readAll(translateSse("data: [DONE]\n\n")))
+  assert.match(errorOf(frames)?.message ?? "", /空回复|没有正文/)
 })
 
 test("include_usage：末尾补一个 choices: [] 的 usage 帧，再收 [DONE]", async () => {
@@ -350,7 +327,7 @@ test("上游响应是标准 Response 也认", async () => {
 test("collectCompletion：聚合正文 + 思考，finish_reason 固定 stop", async () => {
   const done = await collectCompletion(
     sseText({ reasoningContent: "想" }, { content: "你" }, { content: "好" }),
-    { model: "TokenHub/glm-5.3" },
+    { model: "TokenHub/glm-5.3", includeReasoning: true },
   )
   assert.equal(done.object, "chat.completion")
   assert.equal(done.model, "TokenHub/glm-5.3")
@@ -366,14 +343,77 @@ test("collectCompletion：累计全文同样不重复", async () => {
   assert.equal(done.choices[0].message.content, "abc")
 })
 
+test("collectCompletion：fullContent 改写前缀用最终全文，不把两段拼起来", async () => {
+  const done = await collectCompletion(sseText({ fullContent: "abc" }, { fullContent: "xyzw" }))
+  assert.equal(done.choices[0].message.content, "xyzw")
+})
+
+test("collectCompletion：请求 usage 时补 usage 对象", async () => {
+  const done = await collectCompletion(sseText({ content: "四个字的答案" }), { includeUsage: true })
+  assert.ok(done.usage.completion_tokens > 0)
+  assert.equal(done.usage.total_tokens, done.usage.completion_tokens)
+})
+
 test("collectCompletion：空流 / HTML 一样是显式错误", async () => {
   await assert.rejects(() => collectCompletion(""), /空响应/)
   await assert.rejects(() => collectCompletion("<html>login</html>"), /非 SSE/)
 })
 
-test("collectCompletion：只有思考时用思考兜底当正文", async () => {
-  const done = await collectCompletion(sseText({ reasoningContent: "只想不说" }))
-  assert.equal(done.choices[0].message.content, "只想不说")
+test("collectCompletion：只有思考时明确报错，不把思考当正文", async () => {
+  await assert.rejects(
+    () => collectCompletion(sseText({ reasoningContent: "只想不说" }), { includeReasoning: true }),
+    (err) => {
+      assert.equal(err.code, "reasoning_only")
+      assert.match(err.message, /只返回了思考/)
+      return true
+    },
+  )
+})
+
+test("流中 429 信封：不能吞成 200 半截正文", async () => {
+  await assert.rejects(
+    () => collectCompletion(sseText({ content: "hello" }, { code: 429, message: "Rate limit exceeded" })),
+    (err) => {
+      assert.equal(err.statusCode, 429)
+      assert.equal(err.type, "rate_limit_error")
+      return true
+    },
+  )
+})
+
+test("流中鉴权信封：不能吞成 200 半截正文", async () => {
+  await assert.rejects(
+    () =>
+      collectCompletion(
+        sseText({ content: "hello" }, { code: 500, message: "VERIFY_SKEY_UIN_FAILED" }),
+      ),
+    (err) => {
+      assert.equal(err.statusCode, 401)
+      assert.equal(err.signIn, "expired")
+      return true
+    },
+  )
+})
+
+test("流式：未闭合信封不把原始 taskCompletion JSON 漏给客户端", async () => {
+  const out = await readAll(
+    translateSse(
+      sseText({ content: "前缀\n" }, { content: '{"action":"completion","taskCompletion":"答案"' }),
+    ),
+  )
+  const frames = framesOf(out)
+  assert.equal(contentOf(frames), "前缀\n\n答案")
+  assert.equal(out.includes("taskCompletion"), false)
+})
+
+test("流式：中段 429 用 error 帧收口，保留已有正文并停止", async () => {
+  const out = await readAll(
+    translateSse(sseText({ content: "hello" }, { code: 429, message: "Rate limit exceeded" })),
+  )
+  const frames = framesOf(out)
+  assert.equal(contentOf(frames), "hello")
+  assert.equal(errorOf(frames)?.code, 429)
+  assert.equal(chunks(frames).at(-1).choices[0].finish_reason, "error")
 })
 
 test("collectCompletion：透出意图头", async () => {

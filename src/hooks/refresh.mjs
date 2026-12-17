@@ -21,6 +21,8 @@
 //   只有这三种才给错误挂 `signIn: "expired"`；其余（网络、上游 5xx、参数问题）
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
+import { createHash } from "node:crypto"
+
 import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, looksLikeRefreshToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
 
 /**
@@ -201,7 +203,7 @@ function refreshFailure(err, original) {
  * }} [options]
  * @returns {Promise<any>} **合并**后的完整 creds（永远返回对象，不会 undefined）
  */
-export async function refreshAccount(creds, options = {}) {
+async function refreshAccountOnce(creds, options = {}) {
   const original = creds && typeof creds === "object" ? creds : {}
   const { fetchImpl, now = Date.now, base, force = false } = options
   const kind = kindOf(original)
@@ -287,6 +289,38 @@ export async function refreshAccount(creds, options = {}) {
       }
     }
     return refreshFailure(err, original)
+  }
+}
+
+/** 同一枚轮换 refreshToken 只允许一个刷新在飞；并发加入者共享结果。 */
+const REFRESH_INFLIGHT = new Map()
+
+function refreshKey(creds) {
+  const material = refreshTokenOf(creds) || sessionOf(creds) || tokenOf(creds)
+  if (!material) return ""
+  return createHash("sha256").update(String(material)).digest("hex").slice(0, 24)
+}
+
+/**
+ * 续期入口：单飞包装。
+ *
+ * refreshToken 是轮换型，两个并发请求各消费一次会互相作废。这里按凭据摘要合并；
+ * 失败时删除 inflight，下一次调用可以重新尝试。
+ */
+export async function refreshAccount(creds, options = {}) {
+  const original = creds && typeof creds === "object" ? creds : {}
+  const kind = kindOf(original)
+  if (kind === "cookie") return mergeCreds(original, {})
+  const key = refreshKey(original)
+  if (!key) return mergeCreds(original, {})
+  const existing = REFRESH_INFLIGHT.get(key)
+  if (existing) return existing
+  const task = refreshAccountOnce(original, options)
+  REFRESH_INFLIGHT.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (REFRESH_INFLIGHT.get(key) === task) REFRESH_INFLIGHT.delete(key)
   }
 }
 
