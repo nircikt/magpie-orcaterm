@@ -179,4 +179,10 @@ test("流式：ask 信封不会把 JSON 流给客户端，输出的是反问正�
   assert.ok(content.includes("需要查看哪台服务器"), "反问要作为正文发出")
   assert.equal(content.includes('"action"'), false, "信封字段名不能出现在正文里")
   assert.match(reasoning, /先确认目标服务器/, "thinking 要走 reasoning_content")
+  const finish = out
+    .split("\n\n")
+    .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))
+    .map((l) => JSON.parse(l.slice(6)))
+    .find((f) => f.choices?.[0]?.finish_reason === "stop")
+  assert.equal(finish?.action, "ask", "流式 finish 帧也带 action")
 })

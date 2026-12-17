@@ -436,13 +436,14 @@ export function translateSse(
   /** 客户端断开时置位：让读循环在下一块就收手 */
   const control = { cancelled: false }
 
-  const frame = (delta, finish = null) =>
+  const frame = (delta, finish = null, extra = {}) =>
     `data: ${JSON.stringify({
       id,
       object: "chat.completion.chunk",
       created,
       model: modelName,
       choices: [{ index: 0, delta, finish_reason: finish, logprobs: null }],
+      ...extra,
     })}\n\n`
 
   // usage 帧的形状是固定的 `choices: []`：OpenAI 的客户端只在空 choices 的帧里读 usage
@@ -568,7 +569,8 @@ export function translateSse(
         state.sentContent = finalText
 
         // 上游不发 [DONE] 就关流是常态：finish_reason 必须由我们补上
-        push(frame({}, "stop"))
+        const finalAction = parsed?.action || detectAction(fullText)
+        push(frame({}, "stop", finalAction ? { action: finalAction } : {}))
         if (includeUsage) {
           const completion = estimateTokens(state.sentContent)
           push(
