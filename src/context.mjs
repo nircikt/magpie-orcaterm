@@ -127,10 +127,15 @@ export function requestWantsThinking(body) {
  * 它们在端点上有应答，但在 OrcaTerm 自己的选择器里选不到 —— 调用它们等于绕过产品界面，
  * 有判定异常风险。故意不做成别名，让它们原样透传、由上游明确拒绝。
  */
+const rateLabel = (rate) => (rate === 0 ? "免费" : Number.isFinite(rate) ? `x${rate}` : "倍率未公开")
+const withRate = (name, rate) => `${name} · ${rateLabel(rate)}`
+
 const SPECS = Object.freeze([
   {
     id: "TokenHub/deepseek-v4-pro",
     name: "Deepseek-V4-Pro",
+    displayName: withRate("Deepseek-V4-Pro", 0.31),
+    rate: 0.31,
     thinking: true,
     context: 128000,
     aliases: ["Deepseek-V4-Pro", "Deepseek-V4-Pro", "deepseek-v4-pro", "deepseek"],
@@ -138,6 +143,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/deepseek-v4-flash",
     name: "DeepSeek-V4-Flash",
+    displayName: withRate("DeepSeek-V4-Flash", null),
+    rate: null,
     thinking: false,
     context: 128000,
     aliases: ["DeepSeek-V4-Flash", "DeepSeek-V4-Flash", "deepseek-v4-flash", "deepseek-flash"],
@@ -145,6 +152,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/deepseek-v4.1-flash",
     name: "DeepSeek-V4.1-Flash",
+    displayName: withRate("DeepSeek-V4.1-Flash", 0.06),
+    rate: 0.06,
     thinking: false,
     context: 128000,
     aliases: ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash", "deepseek-v4.1-flash"],
@@ -152,6 +161,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/glm-5.3",
     name: "GLM-5.3",
+    displayName: withRate("GLM-5.3", 0.77),
+    rate: 0.77,
     thinking: true,
     context: 200000,
     aliases: ["GLM-5.3", "GLM-5.3", "glm-5.3", "glm"],
@@ -159,6 +170,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/glm-5.3-flash",
     name: "GLM-5.3-Flash",
+    displayName: withRate("GLM-5.3-Flash", 0.08),
+    rate: 0.08,
     thinking: false,
     context: 200000,
     aliases: ["GLM-5.3-Flash", "GLM-5.3-Flash", "glm-5.3-flash"],
@@ -166,6 +179,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/glm-5.2",
     name: "GLM-5.2",
+    displayName: withRate("GLM-5.2", null),
+    rate: null,
     thinking: false,
     context: 200000,
     aliases: ["GLM-5.2", "GLM-5.2", "glm-5.2"],
@@ -173,6 +188,8 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/kimi-k3",
     name: "Kimi-K3",
+    displayName: withRate("Kimi-K3", 1.61),
+    rate: 1.61,
     thinking: false,
     context: 256000,
     aliases: ["Kimi-K3", "Kimi-K3", "kimi-k3", "kimi", "moonshot"],
@@ -180,6 +197,8 @@ const SPECS = Object.freeze([
   {
     id: "Hunyuan3/hy3",
     name: "Hy3",
+    displayName: withRate("Hy3", 0),
+    rate: 0,
     thinking: true,
     context: 256000,
     aliases: ["Hy3", "Hy3", "hy3", "hunyuan"],
@@ -187,6 +206,8 @@ const SPECS = Object.freeze([
   {
     id: "Hunyuan3/hy4-preview",
     name: "Hy4-preview",
+    displayName: withRate("Hy4-preview", 0),
+    rate: 0,
     thinking: true,
     context: 256000,
     aliases: ["Hy4-preview", "Hy4-preview", "hy4-preview", "hy4"],
@@ -202,7 +223,7 @@ const SPECS = Object.freeze([
 const ALIAS_TO_ID = (() => {
   const map = new Map()
   for (const spec of SPECS) {
-    for (const key of [spec.id, spec.name, ...spec.aliases]) {
+    for (const key of [spec.id, spec.name, spec.displayName, ...spec.aliases]) {
       const k = String(key).trim().toLowerCase()
       if (!k) continue
       const prev = map.get(k)
@@ -215,13 +236,15 @@ const ALIAS_TO_ID = (() => {
   return map
 })()
 
-const NAME_BY_ID = new Map(SPECS.map((s) => [s.id, s.name]))
+const NAME_BY_ID = new Map(SPECS.map((s) => [s.id, s.displayName]))
 
 /** 模型表（只读快照）。返回浅拷贝 + 别名数组拷贝，调用方改它不影响这里的真表。 */
 export function modelSpecs() {
   return SPECS.map((s) => ({
     id: s.id,
     name: s.name,
+    displayName: s.displayName,
+    rate: s.rate,
     thinking: s.thinking,
     context: s.context,
     aliases: [...s.aliases],
@@ -281,10 +304,11 @@ export function staticModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.name] = {
-      id: spec.name,
+    out[spec.displayName] = {
+      id: spec.displayName,
       apiId: spec.id,
-      name: spec.name,
+      name: spec.displayName,
+      rate: spec.rate,
       // 只有实测确认能收图的模型才声明 attachment：
       //   · 能收：DeepSeek-V4.1-Flash、Kimi-K3（ref-dsh-proxy 实测出字且答对）
       //   · 收不了：GLM-5.3（非空 files 直接 400 `rejected by an internal MaaS component`）、
@@ -316,9 +340,10 @@ export function providerModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.name] = {
-      id: spec.name,
-      name: spec.name,
+    out[spec.displayName] = {
+      id: spec.displayName,
+      name: spec.displayName,
+      rate: spec.rate,
       api: {
         id: spec.id,
         url: BASE_V1,
@@ -333,8 +358,8 @@ export function providerModels() {
         output: { text: true, image: false, audio: false, video: false, pdf: false },
       },
       limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
-      // 官方自 2026-12-09 起结束限时免费，按模型倍率扣积分；倍率不在公开 API 中暴露，
-      // 不在插件里编造数值，以 OrcaTerm 模型选择列表为准。
+      // 倍率来自 OrcaTerm 官方 rainbow 内置模型表（2026-12-17 版本）。
+      // 展示名已带倍率；rate 字段保留给未来宿主读取。
     }
   }
   return out

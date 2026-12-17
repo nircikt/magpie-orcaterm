@@ -74,17 +74,19 @@ SSE 帧里三套正文来源，必须都处理：
 
 ## 2. 模型表（只有这 9 个可对外暴露）
 
-| wire id（发给上游） | 展示名 | 思考 | 上下文 |
-|---|---|---|---|
-| `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro | ✓ | 128000 |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash | | 128000 |
-| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash | | 128000 |
-| `TokenHub/glm-5.3` | GLM-5.3 | ✓ | 200000 |
-| `TokenHub/glm-5.3-flash` | GLM-5.3-Flash | | 200000 |
-| `TokenHub/glm-5.2` | GLM-5.2 | | 200000 |
-| `TokenHub/kimi-k3` | Kimi-K3 | | 256000 |
-| `Hunyuan3/hy3` | Hy3 | ✓ | 256000 |
-| `Hunyuan3/hy4-preview` | Hy4-preview | ✓ | 256000 |
+| wire id（发给上游） | 展示名 | 官方倍率 | 思考 | 上下文 |
+|---|---|---|---|---|
+| `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro · x0.31 | x0.31 | ✓ | 128000 |
+| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 | 未公开 | | 128000 |
+| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | | 128000 |
+| `TokenHub/glm-5.3` | GLM-5.3 · x0.77 | x0.77 | ✓ | 200000 |
+| `TokenHub/glm-5.3-flash` | GLM-5.3-Flash · x0.08 | x0.08 | | 200000 |
+| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 | 未公开 | | 200000 |
+| `TokenHub/kimi-k3` | Kimi-K3 · x1.61 | x1.61 | | 256000 |
+| `Hunyuan3/hy3` | Hy3 · 免费 | 免费 | ✓ | 256000 |
+| `Hunyuan3/hy4-preview` | Hy4-preview · 免费 | 免费 | ✓ | 256000 |
+
+倍率来源：OrcaTerm rainbow 内置模型表（2026-12-17 版本）。官方客户端调整后以客户端模型选择列表为准。
 
 **没有命名空间前缀 = `LLM(x) is not loaded`。** 别名：`deepseek` / `glm` / `kimi` / `hunyuan` / `moonshot`、展示名本身，以及旧的 `… Free` 名称。
 旧 id（`qwen3` / `deepseek-reasoner` / `kimi-latest` / `hunyuan-turbos`）**不暴露**：界面选不到，属绕过 UI，有判定异常风险。

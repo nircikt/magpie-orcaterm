@@ -1,8 +1,8 @@
 // ⑤ auth.usage —— 账号卡片上的额度窗口
 //
 // 上游：`POST {CAPI_URL}?action=DescribeUserBillingStatus&t=<seq>`
-// 返回 `data.Response.usageStats[]`，**只取 `feature === "hunyuan_ai"`** 那条 ——
-// 其余 feature（session_share / secret / storage）是会话共享、密钥、存储，
+// 返回 `data.Response.usageStats[]`，优先取 `feature === "ai_credits"`，老账号回退
+// `hunyuan_ai`；其余 feature（session_share / secret / storage）是会话共享、密钥、存储，
 // 跟「AI 问答」不是一回事，混进去卡片上就会出现对不上的数字。
 //
 // ⚠⚠ `data` 里**不能有任何字段**：上游对 data 的键做严格校验，多一个键就回
@@ -14,24 +14,18 @@
 //   · cookie（uin + skey，旧链路）：`https://api.orcaterm.cloud.tencent.com/cgi/api`，cookie 为 `uin=…; skey=…`
 //   打错域名不会报鉴权错，只会「查不到额度」，看起来像接口没数据。
 //
-// ⚠ 0.3.0 起**钩子不再发网络请求**，直接返回说明性文本窗口：
-//   实测（2026-12-02）额度接口走直连时，响应头到了、读 body 时被 socket hang up；错误发生在
-//   directRequest resolve 之后，req.on("error") 已被清理 → unhandled 'error' → 插件宿主
-//   exit status 1 → 卡片「额度未知」**且 provider 同时不可用**（magpie quota 报
-//   "the plugin host is gone"）。这个接口的数字对用户没有决策价值（套餐 1000 次/月，实测
-//   计数长期为 0，真实约束是 10 次/分的限流），不值得为它冒宿主崩溃的风险。
-//   parseBilling 保留为纯函数（测试在用），下面 billingEndpoint / billingHeaders 也不再被钩子调用。
-//
-//   钩子返回的是 magpie 的 text 窗口：`{ name, used: 0, remaining: 100, display, text: true }`
-//   —— 与 chatbox-bulk / loomy 的写法一致，卡片直接显示 display 文字。**不编任何数字**。
+// 0.3.0 曾因 directRequest 的 unhandled 'error' 杀过宿主，所以一度改成静态文案。
+// 0.5.2 恢复真实查询时加了三道保险：8s 超时、retry:false、任何异常都回退静态说明；
+// 查询失败只影响卡片数字，不会让 provider 不可用。60s 缓存避免卡片刷新打爆上游。
 
 import { CAPI_URL, OAUTH_BASE } from "../context.mjs"
 import { credentialOf, csrfCode } from "../credential.mjs"
+import { httpFetch } from "../net.mjs"
 
 export const BILLING_ACTION = "DescribeUserBillingStatus"
 
-/** 唯一关心的额度 feature：`hunyuan_ai` = AI 问答次数 */
-const QUOTA_FEATURE = "hunyuan_ai"
+/** 当前积分制优先读 `ai_credits`；老账号回退到 `hunyuan_ai`。 */
+const QUOTA_FEATURES = ["ai_credits", "hunyuan_ai"]
 
 /** 额度窗口的展示名（SPEC §4 定死这个字符串） */
 const QUOTA_NAME = "AI 问答"
@@ -108,7 +102,8 @@ function authRefused(text) {
 export function parseBilling(payload) {
   const resp = billingResponse(payload)
   const stats = Array.isArray(resp?.usageStats) ? resp.usageStats : []
-  const hit = stats.find((s) => String(s?.feature ?? "").trim() === QUOTA_FEATURE)
+  const hit =
+    QUOTA_FEATURES.map((feature) => stats.find((s) => String(s?.feature ?? "").trim() === feature)).find(Boolean) || null
   if (!hit) return []
 
   const limit = Number(hit.quotaLimit)
@@ -122,7 +117,7 @@ export function parseBilling(payload) {
       used,
       remaining: Math.max(0, limit - used),
       limit,
-      unit: "次",
+      unit: "积分",
     },
   ]
 }
@@ -151,7 +146,7 @@ function parseJson(text) {
 }
 
 /** 卡片上显示的文字（窗口的 display） */
-export const QUOTA_DISPLAY = "积分：免费版 1,000/月 · 专业版 3,000/月；不结转；倍率见客户端模型列表"
+export const QUOTA_DISPLAY = "积分：免费版 1,000/月 · 专业版 3,000/月；不结转；模型名后已标倍率"
 
 /**
  * 额度窗口：静态积分说明。
@@ -163,8 +158,8 @@ export const QUOTA_DISPLAY = "积分：免费版 1,000/月 · 专业版 3,000/�
  *   对象（chatbox-bulk 的 unknownUsage() 同款；裸数组会被当成「没配额度」→「未知」）。
  *   aside: true = 纯文字窗格，不参与限流路由。
  */
-export function usageHook() {
-  return async () => ({
+function fallbackUsage() {
+  return {
     windows: [
       {
         name: QUOTA_NAME,
@@ -172,5 +167,44 @@ export function usageHook() {
         aside: true,
       },
     ],
-  })
+  }
+}
+
+function displayOf(window) {
+  return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）`
+}
+
+export function usageHook() {
+  let cache = { key: "", at: 0, value: null }
+  return async (input) => {
+    try {
+      const auth = await resolveAuth(input)
+      const cred = credentialOf(auth)
+      if (!cred) return fallbackUsage()
+      if (cache.key === cred.key && Date.now() - cache.at < 60_000 && cache.value) return cache.value
+      const res = await httpFetch(billingEndpoint(cred), {
+        method: "POST",
+        headers: billingHeaders(cred),
+        body: JSON.stringify({ action: BILLING_ACTION, data: {} }),
+        timeoutMs: 8_000,
+        retry: false,
+      })
+      if (!res?.ok || typeof res.text !== "function") return fallbackUsage()
+      const payload = parseJson(await res.text())
+      const parsed = parseBilling(payload)
+      if (!parsed.length) return fallbackUsage()
+      const value = {
+        windows: parsed.map((window) => ({
+          ...window,
+          name: QUOTA_NAME,
+          display: displayOf(window),
+          aside: false,
+        })),
+      }
+      cache = { key: cred.key, at: Date.now(), value }
+      return value
+    } catch {
+      return fallbackUsage()
+    }
+  }
 }

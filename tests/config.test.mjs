@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 
 import { configHook, mergeModels } from "../src/hooks/config.mjs"
 import { modelsHook } from "../src/hooks/models.mjs"
-import { staticModels } from "../src/context.mjs"
+import { modelSpecs, staticModels } from "../src/context.mjs"
 
 /**
  * 纯语义测试用的小默认表：名字故意取成 context 认不出的中性词，
@@ -107,9 +107,10 @@ test("mergeModels：真实表 —— 用 wire id / 别名当键都归一成展�
   })
 
   assert.equal(Object.keys(merged).length, 9)
-  assert.equal(merged["GLM-5.3"].limit.context, 1234)
-  assert.equal(merged["GLM-5.3"].limit.output, 42) // 第二个键命中的是同一条，字段合并
-  assert.equal(merged["GLM-5.3"].apiId, "TokenHub/glm-5.3")
+  const glm = modelSpecs().find((s) => s.name === "GLM-5.3").displayName
+  assert.equal(merged[glm].limit.context, 1234)
+  assert.equal(merged[glm].limit.output, 42) // 第二个键命中的是同一条，字段合并
+  assert.equal(merged[glm].apiId, "TokenHub/glm-5.3")
   assert.equal(merged["TokenHub/glm-5.3"], undefined)
 })
 
@@ -131,8 +132,9 @@ test("configHook：空 cfg 也能声明出 9 个模型（未登录时就看这�
   assert.equal(provider.api, "https://lightai.cloud.tencent.com/assistant")
   assert.equal(provider.npm, undefined)
   assert.equal(Object.keys(provider.models).length, 9)
-  assert.ok(provider.models["GLM-5.3"])
-  assert.equal(provider.models["GLM-5.3"].apiId, "TokenHub/glm-5.3")
+  const glm = modelSpecs().find((s) => s.name === "GLM-5.3").displayName
+  assert.ok(provider.models[glm])
+  assert.equal(provider.models[glm].apiId, "TokenHub/glm-5.3")
 })
 
 test("configHook：已有配置只补缺，用户改过的名字与 limit 不被覆盖", async () => {
@@ -150,8 +152,9 @@ test("configHook：已有配置只补缺，用户改过的名字与 limit 不被
   assert.equal(provider.name, "我自己起的名字")
   assert.equal(provider.api, "https://lightai.cloud.tencent.com/assistant")
   assert.equal(Object.keys(provider.models).length, 9)
-  assert.equal(provider.models["GLM-5.3"].limit.context, 555)
-  assert.equal(provider.models["GLM-5.3"].limit.output, 8096) // 缺的字段被补上
+  const glm = modelSpecs().find((s) => s.name === "GLM-5.3").displayName
+  assert.equal(provider.models[glm].limit.context, 555)
+  assert.equal(provider.models[glm].limit.output, 8096) // 缺的字段被补上
 })
 
 test("configHook：跑两遍是幂等的（不重复、不丢用户值）", async () => {
@@ -161,7 +164,8 @@ test("configHook：跑两遍是幂等的（不重复、不丢用户值）", asyn
   await hook(cfg)
 
   assert.equal(Object.keys(cfg.provider.orcaterm.models).length, 9)
-  assert.equal(cfg.provider.orcaterm.models["Hy3"].limit.context, 77)
+  const hy3 = modelSpecs().find((s) => s.name === "Hy3").displayName
+  assert.equal(cfg.provider.orcaterm.models[hy3].limit.context, 77)
 })
 
 test("configHook：null / 非对象 cfg 不抛（钩子会被各种时机调用）", async () => {
@@ -176,7 +180,7 @@ test("modelsHook：未登录也返回 9 个模型，且是 Model 形状（toolca
   const models = await modelsHook()(async () => null)
 
   assert.equal(Object.keys(models).length, 9)
-  const one = models["GLM-5.3"]
+  const one = models[modelSpecs().find((s) => s.name === "GLM-5.3").displayName]
   assert.equal(one.api.id, "TokenHub/glm-5.3")
   assert.equal(one.capabilities.toolcall, false)
   assert.equal(one.tool_call, undefined)

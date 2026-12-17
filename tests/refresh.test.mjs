@@ -5,6 +5,12 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const REFRESH_STATE = mkdtempSync(join(tmpdir(), "orcaterm-refresh-"))
+process.env.ORCATERM_STATE_DIR = REFRESH_STATE
 
 import {
   REFRESH_LEAD_GUARD_MS,
@@ -16,6 +22,10 @@ import {
   sessionOf,
   tokenOf,
 } from "../src/hooks/refresh.mjs"
+
+test.beforeEach(() => {
+  rmSync(REFRESH_STATE, { recursive: true, force: true })
+})
 
 const SESSION = `8f1d9c1e-0c4b-4f0a-9d2e-1a2b3c4d5e6f.${"B".repeat(43)}`
 const SKEY = "AbCdEfGh1234567890XyZ"

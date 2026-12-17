@@ -64,7 +64,7 @@ import {
   requestWantsThinking,
 } from "../context.mjs"
 import { toUpstreamBody, trimTranscript } from "../body.mjs"
-import { collectCompletion, detectAction, translateSse } from "../wire.mjs"
+import { collectCompletion, detectAction, estimateTokens, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
@@ -121,9 +121,6 @@ const SIGN_IN_HINT =
   "尚未登录腾讯云 OrcaTerm。推荐用「微信扫码登录」（ot_session，权限面只有 OrcaTerm）；" +
   "也可以粘贴控制台 cookie（uin=…; skey=…，权限面是整个腾讯云控制台）。"
 
-/** 上游会话表上限：登录/会话多了不能无限涨 */
-const SESSION_CAP = 64
-
 // ── 小工具 ───────────────────────────────────────────────────────────
 
 function envNumber(name) {
@@ -162,6 +159,17 @@ function transcriptChars(messages) {
  */
 export function prepareChat(args = {}) {
   const body = { ...(args && typeof args === "object" ? args : {}) }
+  const ignoredKeys = [
+    "temperature",
+    "top_p",
+    "presence_penalty",
+    "frequency_penalty",
+    "stop",
+    "response_format",
+    "seed",
+    "logprobs",
+    "top_logprobs",
+  ].filter((key) => body[key] !== undefined)
 
   // 模型归一：别名 / 展示名 / 裸 id → wire id（未知原样，别拦上游新模型）
   const requested = String(body.model ?? "").trim()
@@ -198,37 +206,19 @@ export function prepareChat(args = {}) {
     model,
     body,
     dropped,
+    ignoredParams: ignoredKeys,
+    promptTokens: estimateTokens(JSON.stringify(body.messages ?? [])),
     thinkingRequested: requestWantsThinking(body),
     stream: body.stream === true || body.stream === "true",
     includeUsage: body?.stream_options?.include_usage === true,
   }
 }
 
-/** 账号 → 上游会话（conversationId 必须形如 `cid-<uuid>-orcaterm`，SPEC §1.1）*/
-function sessionFor(sessions, key, sessionId) {
-  const mapKey = `${key}:${String(sessionId ?? "").trim() || "default"}`
-  let session = sessions.get(mapKey)
-  if (session) {
-    // 命中即移到队尾，满表时淘汰的才是真正最久未用的会话。
-    sessions.delete(mapKey)
-    sessions.set(mapKey, session)
-    return session
-  }
-  if (!session) {
-    if (sessions.size >= SESSION_CAP) {
-      const oldest = sessions.keys().next().value
-      if (oldest) sessions.delete(oldest)
-    }
-    session = { conversationId: newConversationId() }
-    sessions.set(mapKey, session)
-  }
-  return session
-}
-
 /** 归一请求体 → 上游请求体（system 走 emphasisPrompt，见 INTEGRATION §1.2）*/
-function buildUpstream(prepared, session, cred) {
+function buildUpstream(prepared, cred) {
   const upstream = toUpstreamBody(prepared.body, {
-    conversationId: session.conversationId,
+    // 每次请求新 cid：历史已经写成 transcript，复用 cid 会让上游把无关对话串在一起。
+    conversationId: newConversationId(),
     userId: String(cred?.identity ?? ""),
   })
   const out = upstream && typeof upstream === "object" ? upstream : {}
@@ -538,8 +528,10 @@ function hasVisibleContent(completion) {
   return content.trim() !== "" || toolCalls.length > 0
 }
 
-function actionHeaders(action) {
-  return action ? { "x-orcaterm-action": action } : {}
+function actionHeaders(action, ignoredParams = []) {
+  const headers = action ? { "x-orcaterm-action": action } : {}
+  if (ignoredParams.length) headers["x-orcaterm-ignored-params"] = ignoredParams.join(",")
+  return headers
 }
 
 /** `init.body` 可能是字符串 / 字节 / 对象（magpie 传的是 JSON 字符串）*/
@@ -585,8 +577,7 @@ async function handleChat(args, creds, state) {
   }
 
   const prepared = prepareChat(body)
-  const session = sessionFor(state.sessions, cred.key, body.sessionID ?? body.session_id)
-  const upstream = buildUpstream(prepared, session, cred)
+  const upstream = buildUpstream(prepared, cred)
 
   const headers = {
     accept: "text/event-stream",
@@ -639,6 +630,8 @@ async function handleChat(args, creds, state) {
       body: JSON.stringify(upstream),
       signal,
       timeoutMs: streamIdleMs,
+      // 聊天 POST 绝不重试：上游可能已经收到并开始计费，重发 = 双倍计费。
+      retry: false,
     })
   } catch (err) {
     if (signal?.aborted || err?.name === "AbortError") {
@@ -681,7 +674,7 @@ async function handleChat(args, creds, state) {
     const payload = parseUpstreamText(text)
     // 极少数代理层会直出 JSON 补全体：有 choices 就原样透传
     if (payload && typeof payload === "object" && Array.isArray(payload.choices)) {
-      return jsonResponse(200, payload, actionHeaders(actionOf(text)))
+      return jsonResponse(200, payload, actionHeaders(actionOf(text), prepared.ignoredParams))
     }
     return failureResponse(text, { httpStatus: Number(res.status) || 0, onRateLimit, retryAfterSec: retryAfterSecOf(res, text) })
   }
@@ -705,7 +698,7 @@ async function handleChat(args, creds, state) {
   // 所以必须在开始消费流**之前**定下来 —— 流式响应一旦开写就没法补头了。
   const headerAction = String(res.headers?.get?.("x-orcaterm-action") ?? "").trim().toLowerCase()
   const action = /^(ask|review|done)$/.test(headerAction) ? headerAction : actionOf(peeked.head)
-  const extra = actionHeaders(action)
+  const extra = actionHeaders(action, prepared.ignoredParams)
 
   // wire 的 onAction 是从「上游响应对象的 headers」上读的（见 wire.notifyAction），
   // 所以这里把「偷看过的字节流 + 意图头」重新包成一个 Response 交给它。
@@ -720,6 +713,7 @@ async function handleChat(args, creds, state) {
         model: prepared.model,
         includeUsage: prepared.includeUsage,
         includeReasoning: prepared.thinkingRequested,
+        promptTokens: prepared.promptTokens,
       })
     } catch (err) {
       return errorResponse(502, redactUrl(`翻译上游 SSE 失败：${err?.message ?? err}`), { code: "wire_error" })
@@ -742,9 +736,30 @@ async function handleChat(args, creds, state) {
       model: prepared.model,
       includeUsage: prepared.includeUsage,
       includeReasoning: prepared.thinkingRequested,
+      promptTokens: prepared.promptTokens,
     })
   } catch (err) {
     if (signal?.aborted) return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+    if (err?.code === "reasoning_only") {
+      const retries = Number(body.__retryCount) || 0
+      if (retries < 2) {
+        return handleChat(
+          {
+            ...body,
+            __retryCount: retries + 1,
+            messages: [
+              ...(Array.isArray(body.messages) ? body.messages : []),
+              {
+                role: "user",
+                content: "请只给出最终答复，不要输出思考过程、分析或“我需要/让我先”等过程文字。",
+              },
+            ],
+          },
+          creds,
+          state,
+        )
+      }
+    }
     // collectCompletion 在「空流 / 只有结束标记 / 流里 [ERROR]」时会带 statusCode 抛出来，
     // 那就是归一后的上游错误：按分流表走，别一律压成 502 把 401/429 的信息丢掉。
     const status = Number(err?.statusCode)
@@ -771,7 +786,7 @@ async function handleChat(args, creds, state) {
 
   const completionAction =
     typeof completion?.action === "string" ? String(completion.action).toLowerCase() : action
-  return jsonResponse(200, completion, actionHeaders(completionAction))
+  return jsonResponse(200, completion, actionHeaders(completionAction, prepared.ignoredParams))
 }
 
 /**
@@ -805,7 +820,6 @@ export function loaderHook(input = {}, options = {}) {
   const state = {
     minIntervalMs,
     pacer: createPacer({ minIntervalMs, penaltyMs: PENALTY_MS }),
-    sessions: new Map(),
   }
 
   return async (getAuth) => {
@@ -860,4 +874,4 @@ export function loaderHook(input = {}, options = {}) {
 }
 
 // 供测试引用（不是钩子）
-export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN, SESSION_CAP }
+export const _internal = { PENALTY_MS, UPSTREAM_ORIGIN }

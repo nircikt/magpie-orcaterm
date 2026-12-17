@@ -1,3 +1,20 @@
+## 0.5.2 — 2026-12-18
+
+**官方倍率上模型名，并修掉剩余的高风险边角。**
+
+- 模型展示名直接带官方倍率：`Deepseek-V4-Pro · x0.31`、`GLM-5.3 · x0.77`、`Kimi-K3 · x1.61`、`GLM-5.3-Flash · x0.08`、`DeepSeek-V4.1-Flash · x0.06`；Hy3 / Hy4-preview 标「免费」；官方已下架的 V4-Flash / GLM-5.2 标「倍率未公开」。倍率来源为 OrcaTerm rainbow 内置模型表（2026-12-17 版本）。
+- chat POST 禁止任何连接级重试：`httpFetch` 支持 `retry:false`，避免上游已收到请求但响应断开时重复计费。
+- HTML 登录页改为 401 + `X-Magpie-Sign-In: expired`，不再误报 502。
+- `conversationId` 改为每次请求新生成，避免上游复用 cid 把无关对话串在一起。
+- refresh 增加跨进程文件锁 + journal：锁内先读另一个进程刚写入的新 token，避免轮换 refreshToken 被重复消费。
+- 非流式 reasoning-only 自动追加“只给最终答复”回灌，最多两次；仍失败才返回 `reasoning_only`。
+- proxy 链路改为空闲看门狗，不再用总时长 120s 切断长流。
+- usage 卡片恢复真实积分查询（`ai_credits` 优先、`hunyuan_ai` 兜底），8s 超时 + 60s 缓存，失败回退静态说明。
+- 响应头 `x-orcaterm-ignored-params` 透明列出被忽略的 OpenAI 参数；usage 的 prompt_tokens 按消息内容估算。
+- README 增加倍率来源、能力边界和发布说明。
+
+验证：`node --test` 全绿、`node scripts/check.mjs` 全绿、`node scripts/verify-release.mjs` 七门全过。
+
 ## 0.5.1 — 2026-12-18
 
 **协议解析与宿主健壮性收敛，删除半截工具桥。**

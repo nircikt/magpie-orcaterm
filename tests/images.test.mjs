@@ -92,12 +92,14 @@ test("模型门控：能收图的模型（kimi-k3 / deepseek-v4.1-flash）带 fi
 test("能力声明与门控一致：只有白名单模型 attachment=true", () => {
   const stat = staticModels()
   const prov = providerModels()
-  const visionNames = ["DeepSeek-V4.1-Flash", "Kimi-K3"]
-  for (const [name, m] of Object.entries(stat)) {
-    const should = visionNames.includes(name)
-    assert.equal(m.attachment, should, `staticModels ${name}`)
-    assert.deepEqual(m.modalities.input.includes("image"), should, `staticModels modalities ${name}`)
-    assert.equal(prov[name].capabilities.attachment, should, `providerModels ${name}`)
-    assert.equal(prov[name].capabilities.input.image, should, `providerModels input ${name}`)
+  const visionIds = ["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"]
+  for (const [label, m] of Object.entries(stat)) {
+    const should = visionIds.includes(m.apiId)
+    assert.equal(m.attachment, should, `staticModels ${label}`)
+    assert.deepEqual(m.modalities.input.includes("image"), should, `staticModels modalities ${label}`)
+    const p = Object.values(prov).find((item) => item.api.id === m.apiId)
+    assert.ok(p, `providerModels ${label}`)
+    assert.equal(p.capabilities.attachment, should, `providerModels ${label}`)
+    assert.equal(p.capabilities.input.image, should, `providerModels input ${label}`)
   }
 })

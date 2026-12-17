@@ -195,9 +195,9 @@ test("只有思考没有正文：不回传思考，明确 error 帧", async () =
 test("HTTP 200 + HTML 登录页：SSE error 帧，不静默空回复", async () => {
   const html = "<!DOCTYPE html><html><body>请先登录腾讯云控制台</body></html>"
   const frames = framesOf(await readAll(translateSse(html)))
-  assert.match(errorOf(frames)?.message ?? "", /非 SSE/)
+  assert.match(errorOf(frames)?.message ?? "", /登录|非 SSE/)
   assert.match(errorOf(frames)?.message ?? "", /请先登录/)
-  assert.equal(errorOf(frames)?.type, "upstream_error")
+  assert.equal(errorOf(frames)?.type, "authentication_error")
 })
 
 test("HTTP 200 + 纯文本错误：SSE error 帧", async () => {
@@ -245,7 +245,11 @@ test("只有 [DONE] 没有正文：SSE error 帧", async () => {
 
 test("include_usage：末尾补一个 choices: [] 的 usage 帧，再收 [DONE]", async () => {
   const out = await readAll(
-    translateSse(sseText({ content: "四个字的答案" }), { model: "TokenHub/glm-5.3", includeUsage: true }),
+    translateSse(sseText({ content: "四个字的答案" }), {
+      model: "TokenHub/glm-5.3",
+      includeUsage: true,
+      promptTokens: 12,
+    }),
   )
   const frames = framesOf(out)
   assert.equal(frames.at(-1), "[DONE]")
@@ -254,7 +258,8 @@ test("include_usage：末尾补一个 choices: [] 的 usage 帧，再收 [DONE]"
   assert.ok(usageFrame, "必须补一个 usage 帧")
   assert.deepEqual(usageFrame.choices, [], "OpenAI 客户端只在 choices: [] 的帧里读 usage")
   assert.ok(usageFrame.usage.completion_tokens > 0)
-  assert.equal(usageFrame.usage.total_tokens, usageFrame.usage.completion_tokens)
+  assert.equal(usageFrame.usage.prompt_tokens, 12)
+  assert.equal(usageFrame.usage.total_tokens, 12 + usageFrame.usage.completion_tokens)
 
   // usage 必须排在 finish_reason 之后、[DONE] 之前
   const finishAt = chunks(frames).findIndex((f) => f.choices?.[0]?.finish_reason === "stop")
@@ -356,7 +361,7 @@ test("collectCompletion：请求 usage 时补 usage 对象", async () => {
 
 test("collectCompletion：空流 / HTML 一样是显式错误", async () => {
   await assert.rejects(() => collectCompletion(""), /空响应/)
-  await assert.rejects(() => collectCompletion("<html>login</html>"), /非 SSE/)
+  await assert.rejects(() => collectCompletion("<html>login</html>"), /login|非 SSE/i)
 })
 
 test("collectCompletion：只有思考时明确报错，不把思考当正文", async () => {

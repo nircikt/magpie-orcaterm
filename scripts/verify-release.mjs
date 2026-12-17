@@ -65,7 +65,7 @@ ok("⑥ 源码编码干净", dirty.length === 0, dirty.map((p) => p.slice(root.l
 
 // 7) tag/spec 对齐（没给就记 skip，不算失败）
 const tagOk = tag ? tag.replace(/^v/, "") === pkg.version : null
-const specOk = spec ? spec === `github:nircikt/magpie-orcaterm` : null
+const specOk = spec ? spec === `github:nircikt/magpie-orcaterm` || spec.startsWith(`github:nircikt/magpie-orcaterm#`) : null
 ok("⑦ tag/spec 对齐", tagOk !== false && specOk !== false, tag ? `tag=${tag} spec=${spec || "(skip)"}` : "未提供 tag/spec，跳过对齐")
 
 let fail = 0

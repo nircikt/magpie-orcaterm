@@ -608,28 +608,30 @@ export async function httpFetch(input, init = {}) {
   const url = typeof input === "string" ? input : input?.url ?? String(input)
   const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
   const timeoutMs = Number(init?.timeoutMs) > 0 ? Number(init.timeoutMs) : 0
+  const noRetry = init?.retry === false || Number(init?.attempts) === 1
+  const maxAttempts = noRetry ? 1 : 3
 
   const s = readState()
   const sticky = Number(s.until) > Date.now() ? s.prefer : ""
   // 直连能解析（DoH 缓存）时它比代理快 3 倍；只有直连确实挂过才用代理
   const first = sticky || "direct"
-  const order = first === "proxy" ? ["proxy", "direct"] : ["direct", "proxy"]
+  const order = noRetry ? [first] : first === "proxy" ? ["proxy", "direct"] : ["direct", "proxy"]
 
   let lastErr = null
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError")
 
     for (const via of order) {
       if (via === "proxy") {
         try {
-          const timeoutSignal = timeoutMs ? AbortSignal.timeout(timeoutMs) : null
+          const idle = new AbortController()
           const proxySignal =
-            timeoutSignal && init?.signal && typeof AbortSignal.any === "function"
-              ? AbortSignal.any([init.signal, timeoutSignal])
-              : timeoutSignal ?? init?.signal
+            init?.signal && typeof AbortSignal.any === "function"
+              ? AbortSignal.any([init.signal, idle.signal])
+              : init?.signal ?? idle.signal
           const r = await globalThis.fetch(input, { ...init, signal: proxySignal })
           noteResult("proxy", true)
-          return r
+          return withIdleTimeout(r, timeoutMs, idle)
         } catch (err) {
           lastErr = err
           if (init?.signal?.aborted) throw err
@@ -673,6 +675,44 @@ export async function httpFetch(input, init = {}) {
     await new Promise((r) => setTimeout(r, 200 * attempt))
   }
   throw lastErr ?? new Error("httpFetch: 所有链路都失败了")
+}
+
+/**
+ * 代理链路的 socket 空闲看门狗：只在“没有新数据”时 abort，不限制总时长。
+ * 直接链路已有 node:https 的 timeoutMs；这里补上 fetch/代理的同等语义。
+ */
+function withIdleTimeout(response, timeoutMs, controller) {
+  if (!timeoutMs || !response?.body || typeof response.body.getReader !== "function") return response
+  const reader = response.body.getReader()
+  let timer = null
+  const arm = () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer.unref?.()
+  }
+  arm()
+  const body = new ReadableStream({
+    async pull(stream) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          if (timer) clearTimeout(timer)
+          stream.close()
+          return
+        }
+        arm()
+        stream.enqueue(value)
+      } catch (err) {
+        if (timer) clearTimeout(timer)
+        stream.error(err)
+      }
+    },
+    cancel(reason) {
+      if (timer) clearTimeout(timer)
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 /** 只在「解析不出域名」时回退：连接被重置/超时交给上层重试逻辑，不要静默换链路 */

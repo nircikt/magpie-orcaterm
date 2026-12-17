@@ -1,4 +1,4 @@
-> `0.5.1` · provider id `orcaterm`
+> `0.5.2` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -33,32 +33,23 @@ magpie provider test orcaterm
 Back up `plugin-auth.json`, `providers.json` and `plugins.json` before switching
 from another OrcaTerm provider.
 
-## Models\n\n<!-- BEGIN GENERATED:model-table 由 scripts/check.mjs 生成，勿手改 -->
-| 上游 model | 展示名 | 思考 | 上下文 |
-|---|---|---|---|
-| `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro | ✓ | `128000` |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash | — | `128000` |
-| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash | — | `128000` |
-| `TokenHub/glm-5.3` | GLM-5.3 | ✓ | `200000` |
-| `TokenHub/glm-5.3-flash` | GLM-5.3-Flash | — | `200000` |
-| `TokenHub/glm-5.2` | GLM-5.2 | — | `200000` |
-| `TokenHub/kimi-k3` | Kimi-K3 | — | `256000` |
-| `Hunyuan3/hy3` | Hy3 | ✓ | `256000` |
-| `Hunyuan3/hy4-preview` | Hy4-preview | ✓ | `256000` |
+## Models
+
+<!-- BEGIN GENERATED:model-table 由 scripts/check.mjs 生成，勿手改 -->
+| 上游 model | 展示名 | 倍率 | 思考 | 上下文 |
+|---|---|---|---|---|
+| `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro · x0.31 | x0.31 | ✓ | `128000` |
+| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 | 未公开 | — | `128000` |
+| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | — | `128000` |
+| `TokenHub/glm-5.3` | GLM-5.3 · x0.77 | x0.77 | ✓ | `200000` |
+| `TokenHub/glm-5.3-flash` | GLM-5.3-Flash · x0.08 | x0.08 | — | `200000` |
+| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 | 未公开 | — | `200000` |
+| `TokenHub/kimi-k3` | Kimi-K3 · x1.61 | x1.61 | — | `256000` |
+| `Hunyuan3/hy3` | Hy3 · 免费 | 免费 | ✓ | `256000` |
+| `Hunyuan3/hy4-preview` | Hy4-preview · 免费 | 免费 | ✓ | `256000` |
 <!-- END GENERATED:model-table -->
 
-| Wire id | Display name |
-|---|---|
-| `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash |
-| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash |
-| `TokenHub/glm-5.3` | GLM-5.3 |
-| `TokenHub/glm-5.3-flash` | GLM-5.3-Flash |
-| `TokenHub/glm-5.2` | GLM-5.2 |
-| `TokenHub/kimi-k3` | Kimi-K3 |
-| `Hunyuan3/hy3` | Hy3 |
-| `Hunyuan3/hy4-preview` | Hy4-preview |
-
+Wire id 仍是上表第一列；展示名里的 `x0.31` / `免费` / `倍率未公开` 是官方倍率。
 Old names ending in `Free` remain accepted as aliases.
 
 ## Credits
@@ -67,7 +58,8 @@ OrcaTerm moved to a credit system on 2026-12-09 and ended the limited-time free
 model promotion. Free accounts receive 1,000 credits per month; Pro accounts
 receive 3,000 credits per month. Credits reset monthly and unused credits do not
 carry over. Actual consumption depends on the model multiplier, input/output size
-and context reuse. The authoritative multiplier for each model is shown in the
+and context reuse. 插件把官方 rainbow 内置模型表（2026-12-17 版本）的倍率直接写在模型展示名里；
+官方客户端仍会随版本调整，若展示名与客户端不一致，以 OrcaTerm 客户端模型选择列表为最终真值。
 OrcaTerm model picker; this plugin does not invent numbers.
 
 The plugin also applies a local account-level pacing limit of about 10 requests
@@ -102,7 +94,7 @@ should only be used as a fallback.
 | QR / `__Secure-ot_session` | Short-lived access token, auto-refreshed | 权限面仅 OrcaTerm |
 | Console `uin` + `skey` | Session lifetime, no plugin refresh | Whole Tencent Cloud console |
 
-Responses expose `X-OrcaTerm-Action`. Error envelopes include `NEED_UIN_AND_SKEY`,
+Responses expose `X-OrcaTerm-Action` and `X-OrcaTerm-Ignored-Params`. Error envelopes include `NEED_UIN_AND_SKEY`,
 `VERIFY_SKEY_UIN_FAILED`, `429` and `10050000`.
 
 这个 provider **不提供工具桥**：`tool_call` / `toolcall` 都是 `false`。客户端即使

@@ -604,9 +604,10 @@ function renderUpstreamTable() {
 }
 
 function renderModelTable() {
-  const lines = ["| 上游 model | 展示名 | 思考 | 上下文 |", "|---|---|---|---|"]
+  const lines = ["| 上游 model | 展示名 | 倍率 | 思考 | 上下文 |", "|---|---|---|---|---|"]
+  const rateText = (rate) => (rate === 0 ? "免费" : Number.isFinite(rate) ? `x${rate}` : "未公开")
   for (const s of specs ?? []) {
-    lines.push(`| \`${s.id}\` | ${s.name} | ${s.thinking ? "✓" : "—"} | \`${s.context}\` |`)
+    lines.push(`| \`${s.id}\` | ${s.displayName ?? s.name} | ${rateText(s.rate)} | ${s.thinking ? "✓" : "—"} | \`${s.context}\` |`)
   }
   return lines.join("\n")
 }

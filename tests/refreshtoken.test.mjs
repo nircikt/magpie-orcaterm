@@ -10,6 +10,12 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const REFRESH_STATE = mkdtempSync(join(tmpdir(), "orcaterm-refreshtoken-"))
+process.env.ORCATERM_STATE_DIR = REFRESH_STATE
 
 import {
   exchangeWechatCode,
@@ -18,6 +24,10 @@ import {
   refreshTokenFor,
 } from "../src/login/wechat.mjs"
 import { kindOf, refreshAccount, refreshTokenOf, sessionOf, tokenOf } from "../src/hooks/refresh.mjs"
+
+test.beforeEach(() => {
+  rmSync(REFRESH_STATE, { recursive: true, force: true })
+})
 
 const JTI = "8f1d9c1e-0c4b-4f0a-9d2e-1a2b3c4d5e6f"
 const REFRESH = `${JTI}.1.${"A".repeat(43)}`

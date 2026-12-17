@@ -154,7 +154,7 @@ test("loader：system 走 emphasisPrompt（不再只往 input.input 拼前缀）
   assert.equal("emphasisPrompt" in body, false)
 })
 
-test("loader：同一账号复用同一个 conversationId，换账号就换一个", async () => {
+test("loader：每次请求都用新的 conversationId（历史走 transcript，避免上游串线）", async () => {
   const calls = mockFetch(() => sseResponse(SSE_BASIC))
   // 一个 loaderHook 实例 = 一份会话表/节流状态（插件装一次只有一份）
   const hook = loaderHook({}, { minIntervalMs: 0 })
@@ -169,8 +169,7 @@ test("loader：同一账号复用同一个 conversationId，换账号就换一�
   await send(OAUTH_CREDS)
 
   const ids = calls.map((c) => JSON.parse(c.init.body).conversationId)
-  assert.equal(ids[0], ids[1])
-  assert.notEqual(ids[0], ids[2])
+  assert.equal(new Set(ids).size, 3)
 })
 
 test("loader：max_tokens 夹紧到 8096（超了不发上游）", async () => {
@@ -275,10 +274,11 @@ test("loader：空响应 → 502 显式错误（铁律 4：不静默空回复）
   assert.equal((await res.json()).error.code, "upstream_empty")
 })
 
-test("loader：HTML 登录页 → 502（不交给 wire 去翻译成「空回复」）", async () => {
+test("loader：HTML 登录页 → 401 + 重新登录信号", async () => {
   mockFetch(() => new Response("<html><body>请登录</body></html>", { status: 200 }))
   const res = await makeLoader()(BASIC_ARGS)
-  assert.equal(res.status, 502)
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
 })
 
 // ── 成功路径 ─────────────────────────────────────────────────────────
@@ -316,6 +316,21 @@ test("loader：请求显式开启思考时才回传 reasoning_content", async ()
   assert.equal(payload.choices[0].message.reasoning_content, "想一下")
 })
 
+test("loader：非流式只有 reasoning 时回灌重试，第二次拿最终答复", async () => {
+  let call = 0
+  const calls = mockFetch(() => {
+    call += 1
+    return call === 1
+      ? sseResponse(`data: ${JSON.stringify({ reasoningContent: "我先想想" })}\n\n`)
+      : sseResponse(`data: ${JSON.stringify({ content: "最终答复" })}\n\ndata: [DONE]\n\n`)
+  })
+  const res = await makeLoader()({ ...BASIC_ARGS, stream: false })
+  assert.equal(res.status, 200)
+  const payload = await res.json()
+  assert.equal(payload.choices[0].message.content, "最终答复")
+  assert.equal(calls.length, 2)
+})
+
 test("loader：上游给 x-orcaterm-action 时透出给客户端（区分追问与最终答案）", async () => {
   mockFetch(() => sseResponse(SSE_BASIC, { "x-orcaterm-action": "review" }))
 
@@ -340,6 +355,13 @@ test("loader：客户端发 tools 也不注入提示词、不返回工具桥头"
   assert.equal(res.headers.get("x-orcaterm-unsupported-tools"), null)
   const body = await res.text()
   assert.equal(body.includes("execute_command"), false)
+})
+
+test("loader：被忽略的 OpenAI 参数列在 x-orcaterm-ignored-params", async () => {
+  mockFetch(() => sseResponse(SSE_BASIC))
+  const res = await makeLoader()({ ...BASIC_ARGS, temperature: 0.2, top_p: 0.9 })
+  assert.equal(res.headers.get("x-orcaterm-ignored-params"), "temperature,top_p")
+  await res.text()
 })
 
 // ── 未登录 / 非热路径入口 ─────────────────────────────────────────────

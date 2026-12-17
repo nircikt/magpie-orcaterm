@@ -407,7 +407,7 @@ export function parseDelta(obj, state = {}) {
 // ---- OpenAI 形状 -------------------------------------------------------------
 
 /** 上游不给 token 数，这里按字符估：CJK 约 1 token/字，拉丁约 4 字符/token。 */
-function estimateTokens(text) {
+export function estimateTokens(text) {
   let tokens = 0
   for (const ch of String(text ?? "")) {
     tokens += ch.codePointAt(0) > 0x2e80 ? 1 : 0.25
@@ -422,12 +422,12 @@ function estimateTokens(text) {
  * 解码的责任在这个文件里（多字节汉字切在字符中间只有这里看得见）。
  *
  * @param {any} upstreamBody 上游响应（`Response` / `ReadableStream` / 字符串都收）
- * @param {{ model?: string, includeUsage?: boolean, includeReasoning?: boolean,
+ * @param {{ model?: string, includeUsage?: boolean, includeReasoning?: boolean, promptTokens?: number,
  *           onAction?: (name: string) => void }} options
  */
 export function translateSse(
   upstreamBody,
-  { model, includeUsage = false, includeReasoning = false, onAction } = {},
+  { model, includeUsage = false, includeReasoning = false, promptTokens = 0, onAction } = {},
 ) {
   const modelName = String(model ?? "").trim() || DEFAULT_MODEL
   const id = `chatcmpl-${randomUUID()}`
@@ -563,7 +563,13 @@ export function translateSse(
         push(frame({}, "stop"))
         if (includeUsage) {
           const completion = estimateTokens(state.sentContent)
-          push(usageFrame({ prompt_tokens: 0, completion_tokens: completion, total_tokens: completion }))
+          push(
+            usageFrame({
+              prompt_tokens: promptTokens,
+              completion_tokens: completion,
+              total_tokens: promptTokens + completion,
+            }),
+          )
         }
         push(DONE_FRAME)
         closed = true
@@ -605,7 +611,7 @@ export function translateSse(
  */
 export async function collectCompletion(
   upstreamBody,
-  { model, includeUsage = false, includeReasoning = false, onAction } = {},
+  { model, includeUsage = false, includeReasoning = false, promptTokens = 0, onAction } = {},
 ) {
   const modelName = String(model ?? "").trim() || DEFAULT_MODEL
   const state = { sentContent: "", sentReasoning: "" }
@@ -665,7 +671,7 @@ export async function collectCompletion(
   }
   if (includeUsage) {
     const tokens = estimateTokens(content)
-    completion.usage = { prompt_tokens: 0, completion_tokens: tokens, total_tokens: tokens }
+    completion.usage = { prompt_tokens: promptTokens, completion_tokens: tokens, total_tokens: promptTokens + tokens }
   }
   return completion
 }

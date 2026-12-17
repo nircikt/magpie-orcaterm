@@ -234,6 +234,10 @@ export function classifyUpstream(payload) {
     return { status: 429, type: "rate_limit_error", message }
   }
   if (lookedHtml) {
+    // HTML 登录页是真实的“需要重新登录”信号，不要压成 502。
+    if (/(?:请先)?登录|login|sign\s*in|sso|认证|authorize/i.test(cleaned)) {
+      return { status: 401, type: "authentication_error", message, signIn: "expired" }
+    }
     // HTML 时必须带上「这是非 SSE」这句：否则界面上只剩登录页里的一句话，
     // 没人能看出问题出在拦截而不是模型
     return { status: 502, type: "upstream_error", message: `${fallback}：${cleaned || "（无可读文本）"}` }

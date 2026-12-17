@@ -21,7 +21,10 @@
 //   只有这三种才给错误挂 `signIn: "expired"`；其余（网络、上游 5xx、参数问题）
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 import { FATAL_AUTH_RE, LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, looksLikeRefreshToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
 
@@ -295,6 +298,125 @@ async function refreshAccountOnce(creds, options = {}) {
 /** 同一枚轮换 refreshToken 只允许一个刷新在飞；并发加入者共享结果。 */
 const REFRESH_INFLIGHT = new Map()
 
+const SLEEP = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const LOCK_TTL_MS = 120_000
+
+function stateDir() {
+  return process.env.ORCATERM_STATE_DIR || join(homedir(), ".magpie-orcaterm")
+}
+
+function lockPath() {
+  return join(stateDir(), "refresh.lock")
+}
+
+function journalPath() {
+  return join(stateDir(), "refresh-journal.json")
+}
+
+function readJournal() {
+  try {
+    const raw = JSON.parse(readFileSync(journalPath(), "utf8"))
+    return raw && typeof raw === "object" ? raw : null
+  } catch {
+    return null
+  }
+}
+
+function writeJournal(entry) {
+  try {
+    mkdirSync(stateDir(), { recursive: true })
+    const tmp = `${journalPath()}.${randomUUID()}.tmp`
+    writeFileSync(tmp, JSON.stringify(entry), { mode: 0o600 })
+    renameSync(tmp, journalPath())
+  } catch {
+    /* journal 是恢复加速器，写失败不影响本次续期 */
+  }
+}
+
+function journalCreds(original, journal) {
+  return mergeCreds(original, {
+    access: journal.access,
+    ...(journal.refresh ? { refresh: journal.refresh } : {}),
+    expires: journal.expires,
+    metadata: {
+      kind: "oauth",
+      refreshedAt: journal.at,
+      ...(journal.metadata && typeof journal.metadata === "object" ? journal.metadata : {}),
+    },
+  })
+}
+
+/**
+ * 跨进程轮换锁 + journal。
+ *
+ * 进程内 Map 只能挡住同一个宿主里的并发；Magpie 应用和 CLI 同时续期时，两个进程
+ * 会各消费一次轮换 refreshToken。锁内先看 journal：另一个进程刚续过就直接复用结果。
+ */
+async function withRefreshLock(key, fn) {
+  mkdirSync(stateDir(), { recursive: true })
+  const path = lockPath()
+  const owner = randomUUID()
+  const deadline = Date.now() + 15_000
+  let held = false
+  while (Date.now() < deadline) {
+    try {
+      const fd = openSync(path, "wx", 0o600)
+      try {
+        writeFileSync(fd, owner)
+      } finally {
+        closeSync(fd)
+      }
+      held = true
+      break
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err
+      try {
+        if (Date.now() - statSync(path).mtimeMs > LOCK_TTL_MS) unlinkSync(path)
+      } catch {
+        /* 锁刚被释放 */
+      }
+      await SLEEP(100)
+    }
+  }
+  if (!held) {
+    const err = new Error("续期锁等待超时，请稍后重试")
+    err.code = "REFRESH_LOCK_TIMEOUT"
+    throw err
+  }
+
+  try {
+    const journal = readJournal()
+    if (
+      !fn.force &&
+      journal &&
+      journal.key === key &&
+      typeof journal.access === "string" &&
+      journal.access &&
+      Number(journal.expires) > Date.now() + 60_000
+    ) {
+      return journalCreds(fn.original, journal)
+    }
+    const out = await fn()
+    if (out && typeof out.access === "string" && out.access) {
+      writeJournal({
+        key,
+        access: out.access,
+        refresh: out.refresh,
+        expires: out.expires,
+        at: Date.now(),
+        metadata: out.metadata,
+      })
+    }
+    return out
+  } finally {
+    try {
+      if (readFileSync(path, "utf8") === owner) unlinkSync(path)
+    } catch {
+      /* 锁已被清理 */
+    }
+  }
+}
+
 function refreshKey(creds) {
   const material = refreshTokenOf(creds) || sessionOf(creds) || tokenOf(creds)
   if (!material) return ""
@@ -315,7 +437,10 @@ export async function refreshAccount(creds, options = {}) {
   if (!key) return mergeCreds(original, {})
   const existing = REFRESH_INFLIGHT.get(key)
   if (existing) return existing
-  const task = refreshAccountOnce(original, options)
+  const task = withRefreshLock(
+    key,
+    Object.assign(async () => refreshAccountOnce(original, options), { original, force: Boolean(options.force) }),
+  )
   REFRESH_INFLIGHT.set(key, task)
   try {
     return await task

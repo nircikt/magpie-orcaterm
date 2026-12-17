@@ -109,11 +109,11 @@ test("classifyUpstream：登录失效 → 401 + signIn: expired", () => {
   }
 })
 
-test("classifyUpstream：HTML 登录页 → 502 且说清「非 SSE」", () => {
+test("classifyUpstream：HTML 登录页 → 401 + signIn expired", () => {
   const info = classifyUpstream("<!DOCTYPE html><html><body><h1>请先登录</h1></body></html>")
-  assert.equal(info.status, 502)
-  assert.equal(info.type, "upstream_error")
-  assert.match(info.message, /非 SSE/)
+  assert.equal(info.status, 401)
+  assert.equal(info.type, "authentication_error")
+  assert.equal(info.signIn, "expired")
   assert.match(info.message, /请先登录/, "页面里的可读文本要留下")
   assert.equal(/<[a-z]/i.test(info.message), false, "标签要去掉")
 })
