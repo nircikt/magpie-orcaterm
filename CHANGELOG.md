@@ -1,3 +1,19 @@
+## 0.6.0 — 2026-12-18
+
+**模型目录对齐官方当前表，思考档位真正下发，倍率可自动对账。**
+
+- 模型从 9 个扩到 14 个：新增 Hy4、Hy4-flash、Minimax-M4、Kimi-K3.1-Pro、GLM-5.4；V4-Flash / GLM-5.2 标记「已下架」并保留兼容。V4.1-Flash 主 wire id 切到官方当前 `-1017`，旧 id 仍可通过别名归一。
+- 思考档位 `low/high/max/off` 现在映射到上游 `thinking` / `reasoning_effort`；Hunyuan 只发 `reasoning_effort`，Kimi-K3.1-Pro 强制 `temperature=1`。
+- 模型表改用稳定键（基名）作为 config/provider 键，展示名单独带倍率；官方改倍率时不会把用户选择当成新模型。
+- 新增 `scripts/sync-models.mjs` + `scripts/model-rates.json` 倍率基线；`node scripts/sync-models.mjs` 可直接对比官方 rainbow，`check.mjs` 离线校验源码与基线。
+- 图片白名单按官方 `supportImg` 扩到 6 个模型。
+- `fullContent` 流式改写若已发正文，改为明确 `content_rewritten` error 帧，不再静默截断。
+- 流式 reasoning-only / content_rewritten 的 error 帧带 `retryable:true`。
+- chat 直连在“连接未建立”类错误时可安全切代理；已发出请求后的 reset 仍不重发。
+- refresh 锁增加 30s 心跳；usage 窗口增加下次刷新日期。
+
+验证：`265/265 tests`、`check 85/85`、`release gate 7/7`、真机新模型与思考档位回归通过。
+
 ## 0.5.3 — 2026-12-18
 
 **修掉流式信封键名只写一半时的泄漏。**

@@ -1,7 +1,7 @@
 // tests/models.test.mjs —— 模型表、常量、两种 models 形状
 //
 // 覆盖：
-//   · SPEC §2 那 9 行（wire id / 展示名 / 思考 / 上下文）一个字段都不许偏
+//   · SPEC §2 那 14 行（wire id / 展示名 / 思考 / 上下文）一个字段都不许偏
 //   · canonicalModelId 吃：wire id、裸 id、展示名、厂商别名、带 provider 前缀的写法；
 //     未知原样返回；空值落到 DEFAULT_MODEL
 //   · displayModelId 反向；未知原样返回
@@ -35,6 +35,7 @@ import {
   TRIM_TARGET_CHARS,
   KEEP_RECENT_MESSAGES,
   MIN_REQUEST_INTERVAL_MS,
+  VISION_MODEL_IDS,
   modelSpecs,
   canonicalModelId,
   displayModelId,
@@ -48,18 +49,23 @@ const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 const EXPECTED = [
   ["TokenHub/deepseek-v4-pro", "Deepseek-V4-Pro", true, 128000],
   ["TokenHub/deepseek-v4-flash", "DeepSeek-V4-Flash", false, 128000],
-  ["TokenHub/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", false, 128000],
+  ["TokenHub/deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash", false, 128000],
   ["TokenHub/glm-5.3", "GLM-5.3", true, 200000],
   ["TokenHub/glm-5.3-flash", "GLM-5.3-Flash", false, 200000],
   ["TokenHub/glm-5.2", "GLM-5.2", false, 200000],
   ["TokenHub/kimi-k3", "Kimi-K3", false, 256000],
   ["Hunyuan3/hy3", "Hy3", true, 256000],
   ["Hunyuan3/hy4-preview", "Hy4-preview", true, 256000],
+  ["Hunyuan3/hy4", "Hy4", true, 256000],
+  ["Hunyuan3/hy4-flash", "Hy4-flash", true, 256000],
+  ["TokenHub/minimax-m4", "Minimax-M4", true, 200000],
+  ["TokenHub/kimi-k3.1-pro", "Kimi-K3.1-Pro", true, 256000],
+  ["TokenHub/glm-5.4", "GLM-5.4", true, 200000],
 ]
 
-test("模型表 = SPEC §2 的 9 行，一字不差", () => {
+test("模型表 = SPEC §2 的 14 行，一字不差", () => {
   const specs = modelSpecs()
-  assert.equal(specs.length, 9, "只有 9 个模型可对外暴露")
+  assert.equal(specs.length, 14, "只有 14 个模型可对外暴露")
   assert.deepEqual(
     specs.map((s) => [s.id, s.name, s.thinking, s.context]),
     EXPECTED,
@@ -73,12 +79,17 @@ test("模型表 = SPEC §2 的 9 行，一字不差", () => {
 test("模型展示名带官方倍率（rainbow 2026-12-17）", () => {
   const byId = new Map(modelSpecs().map((s) => [s.id, s]))
   assert.equal(byId.get("TokenHub/deepseek-v4-pro").displayName, "Deepseek-V4-Pro · x0.31")
-  assert.equal(byId.get("TokenHub/deepseek-v4.1-flash").displayName, "DeepSeek-V4.1-Flash · x0.06")
+  assert.equal(byId.get("TokenHub/deepseek-v4.1-flash-1017").displayName, "DeepSeek-V4.1-Flash · x0.06")
   assert.equal(byId.get("TokenHub/glm-5.3").displayName, "GLM-5.3 · x0.77")
   assert.equal(byId.get("TokenHub/glm-5.3-flash").displayName, "GLM-5.3-Flash · x0.08")
   assert.equal(byId.get("TokenHub/kimi-k3").displayName, "Kimi-K3 · x1.61")
   assert.equal(byId.get("Hunyuan3/hy3").displayName, "Hy3 · 免费")
   assert.equal(byId.get("Hunyuan3/hy4-preview").displayName, "Hy4-preview · 免费")
+  assert.equal(byId.get("Hunyuan3/hy4").displayName, "Hy4 · x0.32")
+  assert.equal(byId.get("Hunyuan3/hy4-flash").displayName, "Hy4-flash · x0.03")
+  assert.equal(byId.get("TokenHub/minimax-m4").displayName, "Minimax-M4 · x0.32")
+  assert.equal(byId.get("TokenHub/kimi-k3.1-pro").displayName, "Kimi-K3.1-Pro · x1.14")
+  assert.equal(byId.get("TokenHub/glm-5.4").displayName, "GLM-5.4 · x0.77")
   assert.match(byId.get("TokenHub/deepseek-v4-flash").displayName, /倍率未公开/)
   assert.match(byId.get("TokenHub/glm-5.2").displayName, /倍率未公开/)
 })
@@ -196,27 +207,30 @@ test("displayModelId：反向映射；未知原样返回", () => {
   assert.equal(displayModelId("glm"), "GLM-5.3 · x0.77", "别名也能反查到展示名")
   assert.equal(displayModelId("glm-5.3"), "GLM-5.3 · x0.77")
   assert.equal(displayModelId("gpt-5"), "gpt-5")
-  assert.equal(displayModelId(""), "DeepSeek-V4-Flash · 倍率未公开", "空值 → 默认模型的展示名")
+  assert.equal(
+    displayModelId(""),
+    "DeepSeek-V4-Flash · 倍率未公开 · 已下架",
+    "空值 → 默认模型的展示名",
+  )
 })
 
 test("staticModels()：config 形状（modalities 数组 + tool_call 下划线）", () => {
   const models = staticModels()
   const specs = modelSpecs()
-  const label = (name) => specs.find((s) => s.name === name).displayName
-  assert.deepEqual(Object.keys(models).sort(), EXPECTED.map(([, name]) => label(name)).sort())
+  assert.deepEqual(Object.keys(models).sort(), EXPECTED.map(([, name]) => name).sort())
 
   for (const [id, name, thinking, context] of EXPECTED) {
     const spec = specs.find((s) => s.name === name)
-    const m = models[spec.displayName]
+    const m = models[name]
     assert.ok(m, `${name} 必须存在（config.models 为空 = 未登录时列表里 0 个模型）`)
-    assert.equal(m.id, spec.displayName)
+    assert.equal(m.id, name)
     assert.equal(m.name, spec.displayName)
     assert.equal(m.rate, spec.rate)
     assert.equal(m.apiId, id, "apiId 才是发给上游的 wire id")
     assert.equal(m.reasoning, thinking)
     assert.equal(m.tool_call, false, "config 形状用 tool_call（下划线）")
     // 收图能力按白名单：只有实测能读图的模型才 true（见 context.mjs 的 VISION_MODEL_IDS）
-    const vision = ["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"].includes(id)
+    const vision = VISION_MODEL_IDS.has(id)
     assert.equal(m.attachment, vision, `${name} 的 attachment`)
     assert.deepEqual(
       m.modalities,
@@ -233,20 +247,19 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
 test("providerModels()：provider.models 形状（capabilities.input 对象 + toolcall 无下划线）", () => {
   const models = providerModels()
   const specs = modelSpecs()
-  const label = (name) => specs.find((s) => s.name === name).displayName
-  assert.deepEqual(Object.keys(models).sort(), EXPECTED.map(([, name]) => label(name)).sort())
+  assert.deepEqual(Object.keys(models).sort(), EXPECTED.map(([, name]) => name).sort())
 
   for (const [id, name, thinking, context] of EXPECTED) {
     const spec = specs.find((s) => s.name === name)
-    const m = models[spec.displayName]
-    assert.equal(m.id, spec.displayName)
+    const m = models[name]
+    assert.equal(m.id, name)
     assert.equal(m.name, spec.displayName)
     assert.equal(m.rate, spec.rate)
     assert.equal(m.api.id, id, "api.id 必须是 wire id，漏了 magpie 会拿展示名当模型 id")
     assert.equal(m.api.url, BASE_V1)
     assert.equal(m.status, "active")
     assert.equal(m.capabilities.reasoning, thinking)
-    const canSee = ["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"].includes(id)
+    const canSee = VISION_MODEL_IDS.has(id)
     assert.equal(m.capabilities.attachment, canSee, `${name} 的 attachment`)
     assert.equal(m.capabilities.toolcall, false, "provider 形状用 toolcall（无下划线）；上游不执行工具")
     assert.deepEqual(m.capabilities.input, {
@@ -274,19 +287,17 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
   }
 
   // SDK 留空 → 不该出现 api.npm
-  assert.equal(models[label("GLM-5.3")].api.npm, undefined)
+  assert.equal(models["GLM-5.3"].api.npm, undefined)
 })
 
 test("两套 models 形状互不干扰（每次调用都是新对象）", () => {
   const a = staticModels()
-  const glm = modelSpecs().find((s) => s.name === "GLM-5.3").displayName
-  a[glm].limit.context = 1
-  assert.equal(staticModels()[glm].limit.context, 200000)
+  a["GLM-5.3"].limit.context = 1
+  assert.equal(staticModels()["GLM-5.3"].limit.context, 200000)
 
   const b = providerModels()
-  const hy3 = modelSpecs().find((s) => s.name === "Hy3").displayName
-  b[hy3].capabilities.toolcall = true
-  assert.equal(providerModels()[hy3].capabilities.toolcall, false)
+  b["Hy3"].capabilities.toolcall = true
+  assert.equal(providerModels()["Hy3"].capabilities.toolcall, false)
 })
 
 test("package.json 的 magpie 元数据与源码一致", () => {
@@ -296,9 +307,9 @@ test("package.json 的 magpie 元数据与源码一致", () => {
   assert.equal(PKG.magpie.name, PROVIDER_NAME, "卡片标题必须和 PROVIDER_NAME 一致")
   assert.ok(String(PKG.magpie.icon).startsWith("data:"), "magpie.icon 必须是 data URI")
   assert.equal(typeof PKG.magpie.maxConcurrency, "number")
-  // 模型数 = 9 是 check.mjs 的硬断言，这里先卡住
+  // 模型数 = 14 是 check.mjs 的硬断言，这里先卡住
   assert.equal(Object.keys(PKG.magpie.options ?? {}).length, 0)
-  assert.equal(modelSpecs().length, 9)
+  assert.equal(modelSpecs().length, 14)
 })
 
 test("上下文声明：默认用每模型实测值，ORCATERM_CONTEXT_TOKENS 可统一覆盖", async () => {
@@ -308,8 +319,7 @@ test("上下文声明：默认用每模型实测值，ORCATERM_CONTEXT_TOKENS �
   assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
   // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
   const stat = staticModels()
-  const label = (name) => modelSpecs().find((s) => s.name === name).displayName
-  assert.equal(stat[label("Deepseek-V4-Pro")].limit.context, 128000)
-  assert.equal(stat[label("GLM-5.3")].limit.context, 200000)
-  assert.equal(stat[label("Kimi-K3")].limit.context, 256000)
+  assert.equal(stat["Deepseek-V4-Pro"].limit.context, 128000)
+  assert.equal(stat["GLM-5.3"].limit.context, 200000)
+  assert.equal(stat["Kimi-K3"].limit.context, 256000)
 })

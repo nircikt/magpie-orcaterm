@@ -22,7 +22,7 @@
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -384,6 +384,15 @@ async function withRefreshLock(key, fn) {
     throw err
   }
 
+  const heartbeat = setInterval(() => {
+    try {
+      const now = new Date()
+      utimesSync(path, now, now)
+    } catch {
+      /* 锁已被释放 */
+    }
+  }, 30_000)
+  heartbeat.unref?.()
   try {
     const journal = readJournal()
     if (
@@ -409,6 +418,7 @@ async function withRefreshLock(key, fn) {
     }
     return out
   } finally {
+    clearInterval(heartbeat)
     try {
       if (readFileSync(path, "utf8") === owner) unlinkSync(path)
     } catch {

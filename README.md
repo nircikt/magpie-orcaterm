@@ -1,4 +1,4 @@
-> `0.5.3` · provider id `orcaterm`
+> `0.6.0` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -39,14 +39,19 @@ from another OrcaTerm provider.
 | 上游 model | 展示名 | 倍率 | 思考 | 上下文 |
 |---|---|---|---|---|
 | `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro · x0.31 | x0.31 | ✓ | `128000` |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 | 未公开 | — | `128000` |
-| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | — | `128000` |
+| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 · 已下架 | 未公开 | — | `128000` |
+| `TokenHub/deepseek-v4.1-flash-1017` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | — | `128000` |
 | `TokenHub/glm-5.3` | GLM-5.3 · x0.77 | x0.77 | ✓ | `200000` |
 | `TokenHub/glm-5.3-flash` | GLM-5.3-Flash · x0.08 | x0.08 | — | `200000` |
-| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 | 未公开 | — | `200000` |
+| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 · 已下架 | 未公开 | — | `200000` |
 | `TokenHub/kimi-k3` | Kimi-K3 · x1.61 | x1.61 | — | `256000` |
 | `Hunyuan3/hy3` | Hy3 · 免费 | 免费 | ✓ | `256000` |
 | `Hunyuan3/hy4-preview` | Hy4-preview · 免费 | 免费 | ✓ | `256000` |
+| `Hunyuan3/hy4` | Hy4 · x0.32 | x0.32 | ✓ | `256000` |
+| `Hunyuan3/hy4-flash` | Hy4-flash · x0.03 | x0.03 | ✓ | `256000` |
+| `TokenHub/minimax-m4` | Minimax-M4 · x0.32 | x0.32 | ✓ | `200000` |
+| `TokenHub/kimi-k3.1-pro` | Kimi-K3.1-Pro · x1.14 | x1.14 | ✓ | `256000` |
+| `TokenHub/glm-5.4` | GLM-5.4 · x0.77 | x0.77 | ✓ | `200000` |
 <!-- END GENERATED:model-table -->
 
 Wire id 仍是上表第一列；展示名里的 `x0.31` / `免费` / `倍率未公开` 是官方倍率。
@@ -70,6 +75,16 @@ per minute to reduce upstream 429 responses.
 `free_only` is intentionally not supported: all built-in OrcaTerm models consume
 credits. Add your own API key in OrcaTerm if you need to continue after the
 monthly allowance is exhausted.
+
+模型列表默认全部可见，但 Magpie 路由只会使用你 picked 的模型。需要全部启用时在
+Magpie 里全选，或逐个执行 `magpie provider models orcaterm +<model>`。
+
+倍率来自官方 rainbow 内置模型表；官方改表后可运行：
+
+```bash
+node scripts/sync-models.mjs          # 只报告漂移
+node scripts/sync-models.mjs --write  # 更新 scripts/model-rates.json
+```
 
 ## Development
 

@@ -520,7 +520,8 @@ export function translateSse(
         // 收尾：先解包信封（completion / ask / review 都要），再把手里保留的那段发出去。
         // 关键：信封解析成功但正文为空时不能回退成原始 JSON；只有解析失败（普通文本）
         // 才走 stripAnswerEnvelope 的兜底。
-        const fullText = state.sentContent ?? ""
+        const fullText =
+          state.rewritten && typeof state.latestFull === "string" ? state.latestFull : state.sentContent ?? ""
         const parsed = parseAnswerEnvelope(fullText)
         let finalText
         if (parsed) finalText = parsed.text
@@ -552,8 +553,15 @@ export function translateSse(
           }
           throw emptyFailure("上游返回了空回复（有数据帧但没有正文）")
         }
-        // 上游改写 fullContent 前缀时，append-only 流无法回撤；此时不再补发，避免重复。
-        if (!state.rewritten && finalText.length > emitted) {
+        // 上游改写 fullContent 前缀时，append-only 流无法回撤。若已经发过正文，
+        // 明确报 content_rewritten，而不是静默截断；若还没发正文，可以直接发最终全文。
+        if (state.rewritten && emitted > 0) {
+          throw emptyFailure(
+            "上游改写了已经发出的正文，流式无法安全替换。请重试这次请求。",
+            "content_rewritten",
+          )
+        }
+        if (finalText.length > emitted) {
           push(frame({ content: finalText.slice(emitted) }))
         }
         emitted = Math.max(emitted, finalText.length)
@@ -585,6 +593,9 @@ export function translateSse(
         if (err?.signIn === "expired") {
           payload.error.type = "authentication_error"
           payload.error.code = "sign_in_expired"
+        }
+        if (err?.code === "reasoning_only" || err?.code === "content_rewritten") {
+          payload.error.retryable = true
         }
         push(`data: ${JSON.stringify(payload)}\n\n`)
         push(frame({}, "error"))

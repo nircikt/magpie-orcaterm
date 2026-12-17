@@ -72,21 +72,27 @@ SSE 帧里三套正文来源，必须都处理：
 | `reasoningContent` | 思考增量 |
 | `fullContent` | **累计全文** → 必须换算成增量，否则整段重复 |
 
-## 2. 模型表（只有这 9 个可对外暴露）
+## 2. 模型表（只有这 14 个可对外暴露）
 
 | wire id（发给上游） | 展示名 | 官方倍率 | 思考 | 上下文 |
 |---|---|---|---|---|
 | `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro · x0.31 | x0.31 | ✓ | 128000 |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 | 未公开 | | 128000 |
-| `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | | 128000 |
+| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash · 倍率未公开 · 已下架 | 未公开 | | 128000 |
+| `TokenHub/deepseek-v4.1-flash-1017` | DeepSeek-V4.1-Flash · x0.06 | x0.06 | | 128000 |
 | `TokenHub/glm-5.3` | GLM-5.3 · x0.77 | x0.77 | ✓ | 200000 |
 | `TokenHub/glm-5.3-flash` | GLM-5.3-Flash · x0.08 | x0.08 | | 200000 |
-| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 | 未公开 | | 200000 |
+| `TokenHub/glm-5.2` | GLM-5.2 · 倍率未公开 · 已下架 | 未公开 | | 200000 |
 | `TokenHub/kimi-k3` | Kimi-K3 · x1.61 | x1.61 | | 256000 |
 | `Hunyuan3/hy3` | Hy3 · 免费 | 免费 | ✓ | 256000 |
 | `Hunyuan3/hy4-preview` | Hy4-preview · 免费 | 免费 | ✓ | 256000 |
+| `Hunyuan3/hy4` | Hy4 · x0.32 | x0.32 | ✓ | 256000 |
+| `Hunyuan3/hy4-flash` | Hy4-flash · x0.03 | x0.03 | ✓ | 256000 |
+| `TokenHub/minimax-m4` | Minimax-M4 · x0.32 | x0.32 | ✓ | 200000 |
+| `TokenHub/kimi-k3.1-pro` | Kimi-K3.1-Pro · x1.14 | x1.14 | ✓ | 256000 |
+| `TokenHub/glm-5.4` | GLM-5.4 · x0.77 | x0.77 | ✓ | 200000 |
 
 倍率来源：OrcaTerm rainbow 内置模型表（2026-12-17 版本）。官方客户端调整后以客户端模型选择列表为准。
+`scripts/sync-models.mjs` 可直接对比官方表；`scripts/model-rates.json` 是离线基线。
 
 **没有命名空间前缀 = `LLM(x) is not loaded`。** 别名：`deepseek` / `glm` / `kimi` / `hunyuan` / `moonshot`、展示名本身，以及旧的 `… Free` 名称。
 旧 id（`qwen3` / `deepseek-reasoner` / `kimi-latest` / `hunyuan-turbos`）**不暴露**：界面选不到，属绕过 UI，有判定异常风险。
@@ -98,7 +104,7 @@ SSE 帧里三套正文来源，必须都处理：
 | `max_tokens` 上限 | 8096 | 超过自动夹紧，不发上游 |
 | 限流 | 10 次/分钟/账号 → 同账号最小间隔 6000ms | 打满返回 **HTTP 200 + `{"code":429}`** |
 | 有效上下文 | ~200000 字符（超出丢中间） | 超阈值裁最老轮次，保留 system + 最近 8 轮 |
-| 工具执行 | 上游**不执行**，只发 `action:"review"` | 降级成文本，工具由客户端在本机跑 |
+| 工具执行 | 上游**不执行**，只发 `action:"review"` | 降级成可读说明，不提供工具桥 |
 
 ## 4. 模块契约
 
@@ -239,5 +245,5 @@ export function modelsHook()   // async (getAuth) => Record<string, object>
 - `node --test`，全部纯单元（mock fetch / mock SSE），**不联网**。
 - 必测：body 转换（system 前缀、transcript、uuid）、SSE 三套正文来源、`\r` 行尾、半包、缺 `[DONE]`、
   429 信封、401 判据、max_tokens 夹紧、裁剪边界、模型别名归一、`magpie` 元数据一致性。
-- `scripts/check.mjs` 至少校验：入口可 import、只导出一个插件函数、provider id、模型数 = 9、
+- `scripts/check.mjs` 至少校验：入口可 import、只导出一个插件函数、provider id、模型数 = 14、
   README 版本与 package.json 一致、README 默认值表与源码一致（正则抽值，抽不到就 fail）。

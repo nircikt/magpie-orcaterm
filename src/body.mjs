@@ -23,6 +23,7 @@ import {
   canonicalModelId,
   modelSpecs,
   newConversationId,
+  requestWantsThinking,
 } from "./context.mjs"
 
 /** 上游对 `input.input` 提示词的首尾标记：不清不楚的拼接会让模型把人设当成用户发言。 */
@@ -41,6 +42,36 @@ function scrubMarkers(text) {
     .replaceAll(HISTORY_CLOSE, "[end of earlier conversation (escaped)]")
     .replaceAll(SYSTEM_OPEN, "[system instructions (escaped)]")
     .replaceAll(SYSTEM_CLOSE, "[end of system instructions (escaped)]")
+}
+
+/**
+ * 客户端思考档位 → 官方 requestParams。
+ * Hunyuan 只认 reasoning_effort；其余模型同时带 thinking 对象。
+ */
+function thinkingParams(body, modelId) {
+  const explicit =
+    body?.reasoning_effort !== undefined ||
+    body?.thinking !== undefined ||
+    body?.enable_thinking !== undefined ||
+    body?.enableThinking !== undefined ||
+    (body?.reasoning && typeof body.reasoning === "object" && body.reasoning.enabled !== undefined)
+  if (!explicit) return null
+  const raw = String(body?.reasoning_effort ?? "").trim().toLowerCase()
+  const disabled =
+    ["none", "off", "false", "disabled", "minimal", "no_think"].includes(raw) ||
+    body?.thinking === false ||
+    body?.enable_thinking === false ||
+    body?.enableThinking === false ||
+    (body?.reasoning && typeof body.reasoning === "object" && body.reasoning.enabled === false)
+  const enabled = !disabled && requestWantsThinking(body)
+  const effort = ["low", "medium", "high", "max"].includes(raw) ? raw : "high"
+  const params = {
+    enabled,
+    reasoning_effort: enabled ? effort : "no_think",
+    thinking: { type: enabled ? "enabled" : "disabled" },
+  }
+  if (modelId.startsWith("Hunyuan3/")) delete params.thinking
+  return params
 }
 
 const THINKING_BY_ID = new Map(modelSpecs().map((s) => [s.id, s.thinking]))
@@ -360,6 +391,7 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
 
   const modelId = canonicalModelId(body?.model ?? DEFAULT_MODEL)
   const thinking = THINKING_BY_ID.get(modelId) ?? false
+  const thinkParams = thinking ? thinkingParams(body, modelId) : null
   // 模型不带视觉就主动丢图：glm-5.3 收到 files 会硬 400，hy3 收下但乱答（ref-dsh-proxy 实测）
   const usableFiles = supportsImages(modelId) ? files : []
 
@@ -370,7 +402,9 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
       setting: {
         model: modelId,
         // 思考开关跟着模型的表走：给不支持思考的模型开它，上游会回空正文
-        enableThinking: thinking,
+        enableThinking: thinkParams ? thinkParams.enabled : thinking,
+        ...(thinkParams?.reasoning_effort ? { reasoning_effort: thinkParams.reasoning_effort } : {}),
+        ...(thinkParams?.thinking ? { thinking: thinkParams.thinking } : {}),
         language: "zh",
         multimodal: usableFiles.length > 0,
         // 声明空清单 = 「不给它工具」。上游跑在 RE_ACT 模式，还能自己决定调用内置能力，
@@ -396,6 +430,14 @@ export function toUpstreamBody(body, { conversationId, userId } = {}) {
       emphasisPrompt,
     },
     stream: true,
+    ...(thinkParams?.reasoning_effort ? { reasoning_effort: thinkParams.reasoning_effort } : {}),
+    ...(thinkParams?.thinking ? { thinking: thinkParams.thinking } : {}),
+  }
+
+  // Kimi-K3.1-Pro 只接受 temperature=1；上游默认值会直接 400。
+  if (modelId === "TokenHub/kimi-k3.1-pro") {
+    upstream.temperature = 1
+    upstream.user.setting.temperature = 1
   }
 
   Object.defineProperty(upstream, "emphasisPrompt", {

@@ -58,7 +58,15 @@ export const DEFAULT_MODEL = "TokenHub/deepseek-v4-flash"
  * 而模型读不了时用户只会看到「它答非所问」，比直接不支持更难查。
  */
 export const VISION_MODEL_IDS = Object.freeze(
-  new Set(["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"]),
+  new Set([
+    "TokenHub/deepseek-v4.1-flash-1017",
+    "TokenHub/kimi-k3",
+    "TokenHub/glm-5.3-flash",
+    "Hunyuan3/hy4-flash",
+    "TokenHub/minimax-m4",
+    "TokenHub/kimi-k3.1-pro",
+    "TokenHub/glm-5.4",
+  ]),
 )
 
 // 上游硬上限：超过就夹紧，不发上游（SPEC §3）
@@ -117,7 +125,7 @@ export function requestWantsThinking(body) {
 }
 
 /**
- * 模型表：**只有这 9 个能对外暴露**。
+ * 模型表：**只有这 14 个能对外暴露**。
  *
  * 为什么 id 一定带命名空间：桌面客户端自己的表里 `newModelId`（发给上游）和
  * `modelName`（界面显示）是两个字段，wire id 形如 `TokenHub/glm-5.3`、`Hunyuan3/hy3`。
@@ -128,7 +136,7 @@ export function requestWantsThinking(body) {
  * 有判定异常风险。故意不做成别名，让它们原样透传、由上游明确拒绝。
  */
 const rateLabel = (rate) => (rate === 0 ? "免费" : Number.isFinite(rate) ? `x${rate}` : "倍率未公开")
-const withRate = (name, rate) => `${name} · ${rateLabel(rate)}`
+const withRate = (name, rate, note = "") => `${name} · ${rateLabel(rate)}${note ? ` · ${note}` : ""}`
 
 const SPECS = Object.freeze([
   {
@@ -143,20 +151,26 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/deepseek-v4-flash",
     name: "DeepSeek-V4-Flash",
-    displayName: withRate("DeepSeek-V4-Flash", null),
+    displayName: withRate("DeepSeek-V4-Flash", null, "已下架"),
     rate: null,
+    deprecated: true,
     thinking: false,
     context: 128000,
     aliases: ["DeepSeek-V4-Flash", "DeepSeek-V4-Flash", "deepseek-v4-flash", "deepseek-flash"],
   },
   {
-    id: "TokenHub/deepseek-v4.1-flash",
+    id: "TokenHub/deepseek-v4.1-flash-1017",
     name: "DeepSeek-V4.1-Flash",
     displayName: withRate("DeepSeek-V4.1-Flash", 0.06),
     rate: 0.06,
     thinking: false,
     context: 128000,
-    aliases: ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash", "deepseek-v4.1-flash"],
+    aliases: [
+      "DeepSeek-V4.1-Flash",
+      "DeepSeek-V4.1-Flash",
+      "deepseek-v4.1-flash",
+      "deepseek-v4.1-flash-1017",
+    ],
   },
   {
     id: "TokenHub/glm-5.3",
@@ -179,8 +193,9 @@ const SPECS = Object.freeze([
   {
     id: "TokenHub/glm-5.2",
     name: "GLM-5.2",
-    displayName: withRate("GLM-5.2", null),
+    displayName: withRate("GLM-5.2", null, "已下架"),
     rate: null,
+    deprecated: true,
     thinking: false,
     context: 200000,
     aliases: ["GLM-5.2", "GLM-5.2", "glm-5.2"],
@@ -210,7 +225,52 @@ const SPECS = Object.freeze([
     rate: 0,
     thinking: true,
     context: 256000,
-    aliases: ["Hy4-preview", "Hy4-preview", "hy4-preview", "hy4"],
+    aliases: ["Hy4-preview", "Hy4-preview", "hy4-preview"],
+  },
+  {
+    id: "Hunyuan3/hy4",
+    name: "Hy4",
+    displayName: withRate("Hy4", 0.32),
+    rate: 0.32,
+    thinking: true,
+    context: 256000,
+    aliases: ["Hy4", "hy4"],
+  },
+  {
+    id: "Hunyuan3/hy4-flash",
+    name: "Hy4-flash",
+    displayName: withRate("Hy4-flash", 0.03),
+    rate: 0.03,
+    thinking: true,
+    context: 256000,
+    aliases: ["Hy4-flash", "hy4-flash"],
+  },
+  {
+    id: "TokenHub/minimax-m4",
+    name: "Minimax-M4",
+    displayName: withRate("Minimax-M4", 0.32),
+    rate: 0.32,
+    thinking: true,
+    context: 200000,
+    aliases: ["Minimax-M4", "minimax-m4", "minimax"],
+  },
+  {
+    id: "TokenHub/kimi-k3.1-pro",
+    name: "Kimi-K3.1-Pro",
+    displayName: withRate("Kimi-K3.1-Pro", 1.14),
+    rate: 1.14,
+    thinking: true,
+    context: 256000,
+    aliases: ["Kimi-K3.1-Pro", "kimi-k3.1-pro", "kimi-k3.1"],
+  },
+  {
+    id: "TokenHub/glm-5.4",
+    name: "GLM-5.4",
+    displayName: withRate("GLM-5.4", 0.77),
+    rate: 0.77,
+    thinking: true,
+    context: 200000,
+    aliases: ["GLM-5.4", "glm-5.4"],
   },
 ])
 
@@ -238,6 +298,12 @@ const ALIAS_TO_ID = (() => {
 
 const NAME_BY_ID = new Map(SPECS.map((s) => [s.id, s.displayName]))
 
+/** 稳定的模型键：倍率变化时保持同一个键，避免宿主把用户选择当成新模型。 */
+export function stableModelKey(value) {
+  const id = canonicalModelId(value)
+  return SPECS.find((spec) => spec.id === id)?.name ?? asText(value)
+}
+
 /** 模型表（只读快照）。返回浅拷贝 + 别名数组拷贝，调用方改它不影响这里的真表。 */
 export function modelSpecs() {
   return SPECS.map((s) => ({
@@ -245,6 +311,7 @@ export function modelSpecs() {
     name: s.name,
     displayName: s.displayName,
     rate: s.rate,
+    deprecated: Boolean(s.deprecated),
     thinking: s.thinking,
     context: s.context,
     aliases: [...s.aliases],
@@ -304,11 +371,12 @@ export function staticModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.displayName] = {
-      id: spec.displayName,
+    out[spec.name] = {
+      id: spec.name,
       apiId: spec.id,
       name: spec.displayName,
       rate: spec.rate,
+      deprecated: Boolean(spec.deprecated),
       // 只有实测确认能收图的模型才声明 attachment：
       //   · 能收：DeepSeek-V4.1-Flash、Kimi-K3（ref-dsh-proxy 实测出字且答对）
       //   · 收不了：GLM-5.3（非空 files 直接 400 `rejected by an internal MaaS component`）、
@@ -340,10 +408,11 @@ export function providerModels() {
   const out = {}
   for (const spec of SPECS) {
     const vision = VISION_MODEL_IDS.has(spec.id)
-    out[spec.displayName] = {
-      id: spec.displayName,
+    out[spec.name] = {
+      id: spec.name,
       name: spec.displayName,
       rate: spec.rate,
+      deprecated: Boolean(spec.deprecated),
       api: {
         id: spec.id,
         url: BASE_V1,

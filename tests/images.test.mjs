@@ -7,7 +7,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { toInputFiles, supportsImages, toUpstreamBody } from "../src/body.mjs"
-import { staticModels, providerModels } from "../src/context.mjs"
+import { staticModels, providerModels, VISION_MODEL_IDS } from "../src/context.mjs"
 
 /** 1x1 透明 PNG */
 const PNG_1PX =
@@ -92,9 +92,8 @@ test("模型门控：能收图的模型（kimi-k3 / deepseek-v4.1-flash）带 fi
 test("能力声明与门控一致：只有白名单模型 attachment=true", () => {
   const stat = staticModels()
   const prov = providerModels()
-  const visionIds = ["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"]
   for (const [label, m] of Object.entries(stat)) {
-    const should = visionIds.includes(m.apiId)
+    const should = VISION_MODEL_IDS.has(m.apiId)
     assert.equal(m.attachment, should, `staticModels ${label}`)
     assert.deepEqual(m.modalities.input.includes("image"), should, `staticModels modalities ${label}`)
     const p = Object.values(prov).find((item) => item.api.id === m.apiId)

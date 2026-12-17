@@ -133,11 +133,12 @@ test("fullContent 是累计全文：换算成增量，绝不重复输出", async
   assert.equal(contentOf(frames), "abc", "拼起来必须等于全文，不能重复")
 })
 
-test("fullContent 改写前缀时不重发全文（append-only 流不能重复）", async () => {
+test("fullContent 改写前缀时：已发正文不重发，明确 content_rewritten", async () => {
   const out = await readAll(translateSse(sseText({ fullContent: "abc" }, { fullContent: "xyzw" })))
   const frames = framesOf(out)
   assert.deepEqual(deltas(frames).map((d) => d.content).filter(Boolean), ["abc"])
   assert.equal(contentOf(frames), "abc", "宁可少一段，也不能把 abcxyzw 拼给客户端")
+  assert.equal(errorOf(frames)?.code, "content_rewritten")
 })
 
 test("同一帧既有 content 又有 fullContent：以 fullContent 为准", async () => {
@@ -189,6 +190,7 @@ test("只有思考没有正文：不回传思考，明确 error 帧", async () =
   const frames = framesOf(out)
   assert.equal(contentOf(frames), "")
   assert.match(errorOf(frames)?.message ?? "", /只返回了思考/)
+  assert.equal(errorOf(frames)?.retryable, true)
   assert.equal(chunks(frames).at(-1).choices[0].finish_reason, "error")
 })
 

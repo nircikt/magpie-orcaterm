@@ -110,6 +110,7 @@ export function parseBilling(payload) {
   if (!Number.isFinite(limit) || limit < 0) return []
   const rawUsed = Number(hit.quotaUsed)
   const used = Number.isFinite(rawUsed) && rawUsed > 0 ? rawUsed : 0
+  const resetAt = Date.parse(hit.quotaEndDate)
 
   return [
     {
@@ -118,6 +119,7 @@ export function parseBilling(payload) {
       remaining: Math.max(0, limit - used),
       limit,
       unit: "积分",
+      ...(Number.isFinite(resetAt) ? { resetAt } : {}),
     },
   ]
 }
@@ -171,7 +173,8 @@ function fallbackUsage() {
 }
 
 function displayOf(window) {
-  return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）`
+  const reset = window.resetAt ? ` · ${new Date(window.resetAt).toLocaleDateString("zh-CN")} 刷新` : ""
+  return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）${reset}`
 }
 
 export function usageHook() {

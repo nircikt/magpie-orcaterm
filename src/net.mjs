@@ -617,6 +617,17 @@ export async function httpFetch(input, init = {}) {
   const first = sticky || "direct"
   const order = noRetry ? [first] : first === "proxy" ? ["proxy", "direct"] : ["direct", "proxy"]
 
+  const proxyOnce = async () => {
+    const idle = new AbortController()
+    const proxySignal =
+      init?.signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([init.signal, idle.signal])
+        : init?.signal ?? idle.signal
+    const r = await globalThis.fetch(input, { ...init, signal: proxySignal })
+    noteResult("proxy", true)
+    return withIdleTimeout(r, timeoutMs, idle)
+  }
+
   let lastErr = null
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError")
@@ -624,14 +635,7 @@ export async function httpFetch(input, init = {}) {
     for (const via of order) {
       if (via === "proxy") {
         try {
-          const idle = new AbortController()
-          const proxySignal =
-            init?.signal && typeof AbortSignal.any === "function"
-              ? AbortSignal.any([init.signal, idle.signal])
-              : init?.signal ?? idle.signal
-          const r = await globalThis.fetch(input, { ...init, signal: proxySignal })
-          noteResult("proxy", true)
-          return withIdleTimeout(r, timeoutMs, idle)
+          return await proxyOnce()
         } catch (err) {
           lastErr = err
           if (init?.signal?.aborted) throw err
@@ -668,6 +672,15 @@ export async function httpFetch(input, init = {}) {
       } catch (err) {
         lastErr = err
         noteResult("direct", false)
+        // 只在“连接都没建立”时切代理；已发出请求后的 reset 绝不重发，避免双倍计费。
+        if (noRetry && via === "direct" && isConnectFailure(err)) {
+          try {
+            return await proxyOnce()
+          } catch (proxyErr) {
+            lastErr = proxyErr
+            noteResult("proxy", false)
+          }
+        }
       } finally {
         clearTimeout(timer)
       }
@@ -714,6 +727,14 @@ function withIdleTimeout(response, timeoutMs, controller) {
     },
   })
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+}
+
+/** 连接阶段失败（请求还没发出去）才允许切代理；ECONNRESET 不算。 */
+function isConnectFailure(err) {
+  const code = String(err?.code ?? "")
+  const msg = String(err?.message ?? err ?? "")
+  if (["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(code)) return true
+  return /getaddrinfo|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/i.test(msg)
 }
 
 /** 只在「解析不出域名」时回退：连接被重置/超时交给上层重试逻辑，不要静默换链路 */

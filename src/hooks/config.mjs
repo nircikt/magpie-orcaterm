@@ -32,6 +32,7 @@ import {
   staticModels,
   canonicalModelId,
   displayModelId,
+  stableModelKey,
 } from "../context.mjs"
 
 /**
@@ -85,10 +86,10 @@ function matchDefaultKey(defaults, ...values) {
   for (const value of values) {
     const key = trimmedText(value)
     if (key === "") continue
-    const direct = displayModelId(key)
-    if (defaults[direct]) return direct
-    const aliased = toDisplayName(key)
-    if (defaults[aliased]) return aliased
+    const stable = stableModelKey(key)
+    if (defaults[stable]) return stable
+    const displayed = displayModelId(key)
+    if (defaults[displayed]) return displayed
   }
   return undefined
 }
@@ -121,9 +122,9 @@ function isUnavailableEntry(...values) {
  * 名字归一：缺省、或是旧 id / 别名 → 回落到真实展示名。
  * 用户自己起的普通名字原样保留（不要擅自把人家改的名字换掉）。
  */
-function normalizeName(rawName, id) {
+function normalizeName(rawName, id, fallback = id) {
   const name = trimmedText(rawName)
-  return name === "" || toDisplayName(name) !== name ? id : name
+  return name === "" || toDisplayName(name) !== name ? fallback : name
 }
 
 /** 合并一个默认表内的模型：用户字段优先，缺的用默认值补；键 / id / name 一律用展示名 */
@@ -132,7 +133,7 @@ function mergeModel(userModel, defaultModel, id) {
   merged.id = id
   merged.apiId = canonicalModelId(userModel?.apiId ?? defaultModel?.apiId ?? id)
   // name 必须是展示名：缺省 / 旧 id / 别名都回落；用户自定义的真实名字保留
-  merged.name = normalizeName(merged.name, id)
+  merged.name = normalizeName(merged.name, id, defaultModel?.name ?? id)
 
   // limit 逐字段合并 —— 只改了 context 的用户不该把 output 也吃掉
   merged.limit = { ...(defaultModel?.limit ?? {}), ...(userModel?.limit ?? {}) }

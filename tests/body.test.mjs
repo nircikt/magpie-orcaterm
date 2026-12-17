@@ -204,6 +204,41 @@ test("setting：wire id + 思考开关跟模型表 + 工具清单全空", () => 
   assert.equal(thinking.user.setting.multimodal, false)
 })
 
+test("思考档位：reasoning_effort 映射到上游 thinking / reasoning_effort", () => {
+  const max = toUpstreamBody({
+    model: "glm",
+    reasoning_effort: "max",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  assert.equal(max.reasoning_effort, "max")
+  assert.deepEqual(max.thinking, { type: "enabled" })
+  assert.equal(max.user.setting.enableThinking, true)
+  assert.equal(max.user.setting.reasoning_effort, "max")
+
+  const off = toUpstreamBody({
+    model: "glm",
+    reasoning_effort: "off",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  assert.equal(off.reasoning_effort, "no_think")
+  assert.deepEqual(off.thinking, { type: "disabled" })
+
+  const hunyuan = toUpstreamBody({
+    model: "hy3",
+    reasoning_effort: "high",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  assert.equal(hunyuan.reasoning_effort, "high")
+  assert.equal(hunyuan.thinking, undefined, "Hunyuan 只认 reasoning_effort")
+
+  const kimi = toUpstreamBody({
+    model: "kimi-k3.1-pro",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  assert.equal(kimi.temperature, 1)
+  assert.equal(kimi.user.setting.temperature, 1, "Kimi-K3.1-Pro 只接受 temperature=1")
+})
+
 test("toInputFiles：data URI 与 http(s) 都收，按出现顺序命名", () => {
   const files = toInputFiles([
     {
