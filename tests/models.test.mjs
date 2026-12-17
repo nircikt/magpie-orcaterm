@@ -65,7 +65,7 @@ const EXPECTED = [
 
 test("模型表 = SPEC §2 的 14 行，一字不差", () => {
   const specs = modelSpecs()
-  assert.equal(specs.length, 14, "只有 14 个模型可对外暴露")
+  assert.equal(specs.length, EXPECTED.length, "模型数必须与 SPEC 表一致")
   assert.deepEqual(
     specs.map((s) => [s.id, s.name, s.thinking, s.context]),
     EXPECTED,
@@ -313,7 +313,7 @@ test("package.json 的 magpie 元数据与源码一致", () => {
   assert.equal(typeof PKG.magpie.maxConcurrency, "number")
   // 模型数 = 14 是 check.mjs 的硬断言，这里先卡住
   assert.equal(Object.keys(PKG.magpie.options ?? {}).length, 0)
-  assert.equal(modelSpecs().length, 14)
+  assert.equal(modelSpecs().length, EXPECTED.length)
 })
 
 test("上下文声明：默认用每模型实测值，ORCATERM_CONTEXT_TOKENS 可统一覆盖", async () => {

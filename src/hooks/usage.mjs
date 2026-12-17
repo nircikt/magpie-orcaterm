@@ -177,14 +177,22 @@ function displayOf(window) {
   return `${window.name}：已用 ${window.used} / ${window.limit} ${window.unit}（剩余 ${window.remaining}）${reset}`
 }
 
+const USAGE_CACHE = new Map()
+
+/** 成功聊天后主动失效，避免卡片在 60s 内继续显示旧积分。 */
+export function invalidateUsage(accountKey) {
+  if (accountKey) USAGE_CACHE.delete(accountKey)
+  else USAGE_CACHE.clear()
+}
+
 export function usageHook() {
-  let cache = { key: "", at: 0, value: null }
   return async (input) => {
     try {
       const auth = await resolveAuth(input)
       const cred = credentialOf(auth)
       if (!cred) return fallbackUsage()
-      if (cache.key === cred.key && Date.now() - cache.at < 60_000 && cache.value) return cache.value
+      const cached = USAGE_CACHE.get(cred.key)
+      if (cached && Date.now() - cached.at < 60_000) return cached.value
       const res = await httpFetch(billingEndpoint(cred), {
         method: "POST",
         headers: billingHeaders(cred),
@@ -204,7 +212,7 @@ export function usageHook() {
           aside: false,
         })),
       }
-      cache = { key: cred.key, at: Date.now(), value }
+      USAGE_CACHE.set(cred.key, { at: Date.now(), value })
       return value
     } catch {
       return fallbackUsage()

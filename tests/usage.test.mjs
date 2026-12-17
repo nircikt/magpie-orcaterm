@@ -113,6 +113,28 @@ test("usageHook：登录后读取真实积分窗口；失败回退静态说明",
   }
 })
 
+test("usageHook：cookie 链路打 CAPI_URL 并带 uin/skey", async () => {
+  const calls = []
+  __setHttpFetchForTest(async (url, init) => {
+    calls.push({ url: String(url), init })
+    return new Response(
+      JSON.stringify({ data: { Response: { usageStats: [{ feature: "ai_credits", quotaLimit: 1000, quotaUsed: 5 }] } } }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+  })
+  try {
+    const creds = { access: ["uin=o1", "skey=s1"].join("; "), metadata: { kind: "cookie", uin: "o1", skey: "s1" } }
+    const out = await usageHook()(creds)
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].url.startsWith(CAPI_URL))
+    assert.match(String(calls[0].init.headers.cookie), /uin=o1/)
+    assert.match(String(calls[0].init.headers.cookie), /skey=s1/)
+    assert.equal(out.windows[0].used, 5)
+  } finally {
+    __setHttpFetchForTest(null)
+  }
+})
+
 test("usageHook：入参是 getAuth() 函数会解析一次；没有凭据回退说明", async () => {
   let called = 0
   const windows = await usageHook()(async () => {

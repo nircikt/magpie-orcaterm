@@ -21,7 +21,7 @@
 //   只有这三种才给错误挂 `signIn: "expired"`；其余（网络、上游 5xx、参数问题）
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
-import { createHash, randomUUID } from "node:crypto"
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -313,10 +313,52 @@ function journalPath() {
   return join(stateDir(), "refresh-journal.json")
 }
 
+function journalKeyPath() {
+  return join(stateDir(), "refresh-journal.key")
+}
+
+function journalKey() {
+  mkdirSync(stateDir(), { recursive: true })
+  try {
+    const key = readFileSync(journalKeyPath())
+    if (key.length === 32) return key
+  } catch {
+    /* 首次运行，下面生成 */
+  }
+  const key = randomBytes(32)
+  try {
+    writeFileSync(journalKeyPath(), key, { mode: 0o600, flag: "wx" })
+    return key
+  } catch {
+    return readFileSync(journalKeyPath())
+  }
+}
+
+function sealJournal(entry) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv("aes-256-gcm", journalKey(), iv)
+  const data = Buffer.concat([cipher.update(JSON.stringify(entry), "utf8"), cipher.final()])
+  return JSON.stringify({
+    v: 1,
+    iv: iv.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"),
+    data: data.toString("base64"),
+  })
+}
+
+function openJournal(raw) {
+  if (!raw || raw.v !== 1) return raw // 兼容旧版明文 journal
+  const decipher = createDecipheriv("aes-256-gcm", journalKey(), Buffer.from(raw.iv, "base64"))
+  decipher.setAuthTag(Buffer.from(raw.tag, "base64"))
+  const text = Buffer.concat([decipher.update(Buffer.from(raw.data, "base64")), decipher.final()]).toString("utf8")
+  return JSON.parse(text)
+}
+
 function readJournal() {
   try {
     const raw = JSON.parse(readFileSync(journalPath(), "utf8"))
-    return raw && typeof raw === "object" ? raw : null
+    const entry = openJournal(raw)
+    return entry && typeof entry === "object" ? entry : null
   } catch {
     return null
   }
@@ -326,7 +368,7 @@ function writeJournal(entry) {
   try {
     mkdirSync(stateDir(), { recursive: true })
     const tmp = `${journalPath()}.${randomUUID()}.tmp`
-    writeFileSync(tmp, JSON.stringify(entry), { mode: 0o600 })
+    writeFileSync(tmp, sealJournal(entry), { mode: 0o600 })
     renameSync(tmp, journalPath())
   } catch {
     /* journal 是恢复加速器，写失败不影响本次续期 */

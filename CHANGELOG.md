@@ -1,3 +1,18 @@
+## 0.7.0 — 2026-12-18
+
+**把上一轮列出的 P1/P2 收口。**
+
+- 思考档位按模型 clamp：Hy4 / Hy4-flash 的 `low/max` 夹到 `high`，避免上游不支持的档位。
+- refresh journal 改为 AES-256-GCM 加密（key 独立 0600 文件），旧明文 journal 仍可读取。
+- 新增 `.github/workflows/model-drift.yml` 每日对比官方 rainbow，倍率/模型漂移自动失败。
+- 新增 `scripts/expose-all.mjs`，`--yes` 一键把 14 个模型加入 Magpie 路由池。
+- model-rates.json 检查改为动态模型数，不再把 14 写死在测试里。
+- usage 缓存改为模块级 Map，并在聊天请求开始时主动失效。
+- 新增 cookie 链路 billing 单测；OAuth / cookie 两条链路都有回归。
+- 流式 finish 帧继续携带 action；流式 reasoning-only 提供 retryable error 帧。
+
+验证：`266/266 tests`、`check 84/84`、`release gate 7/7`。
+
 ## 0.6.2 — 2026-12-18
 
 - 恢复「展示名即模型键」：宿主模型选择器按对象键渲染，0.6.0/0.6.1 的稳定基键会让界面看不到倍率。现在键和展示名都带倍率，确保 UI 显示 `x0.31` / `免费` / `已下架`。

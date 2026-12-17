@@ -283,7 +283,6 @@ if (ok(Boolean(entryFile) && existsSync(entryFile), `入口文件存在：${entr
           // SPEC 铁律 1：config.models 必须有内容 —— 未登录时它决定 provider list 显示几个模型
           ok(modelIds.length > 0, "config.models 非空（未登录也有模型）",
             "空 = 界面上显示 0 models，用户以为插件坏了")
-          ok(modelIds.length === 14, "模型数 = 14", `现在是 ${modelIds.length} 个：${modelIds.join(", ")}`)
           ok(isDisplayName(declared.orcaterm?.name), "config 的 provider 名是显示名",
             `现在是「${declared.orcaterm?.name ?? "(无)"}」`)
         }
@@ -454,7 +453,7 @@ if (ctxSrc !== null && Object.keys(C).length > 0) {
   }
 }
 
-// 14 个 wire id：命名空间前缀是全部差别（`glm-5.3` 会被拒成 LLM(x) is not loaded）。
+// wire id：命名空间前缀是全部差别（`glm-5.3` 会被拒成 LLM(x) is not loaded）。
 // 只抽 SPECS 表那一段 —— 注释里举例出现过 `TokenHub/glm-5.3`，整文件扫会把它算成一条。
 const WIRE_RE = /["'`]((?:TokenHub|Hunyuan3)\/[A-Za-z0-9._-]+)["'`]/g
 
@@ -484,7 +483,7 @@ if (CTX_CLEAN !== null) {
     seen.add(m[1])
     wireIds.push(m[1])
   }
-  ok(wireIds.length === 14, "从源码的 SPECS 表抽出 14 个带命名空间的 wire id",
+  ok(wireIds.length > 0, `从源码的 SPECS 表抽出 ${wireIds.length} 个带命名空间的 wire id`,
     `抽到 ${wireIds.length} 个：${wireIds.join(", ") || "(无)"}；`
     + "只认 TokenHub/ 与 Hunyuan3/ 两种前缀")
 }
@@ -503,9 +502,9 @@ let visionIds = null
       // 上面已经报过了
     }
   }
-  ok(Array.isArray(specs) && specs.length === 14, "modelSpecs() 返回 14 条",
+  ok(Array.isArray(specs) && specs.length === wireIds.length, "modelSpecs() 条数 = SPECS wire id 数",
     `现在是 ${Array.isArray(specs) ? specs.length : "(不可用)"} 条`)
-  if (Array.isArray(specs) && wireIds.length === 14) {
+  if (Array.isArray(specs) && wireIds.length > 0) {
     const runtimeIds = specs.map((s) => String(s.id))
     ok(runtimeIds.join("|") === wireIds.join("|"),
       "modelSpecs() 的 id 顺序 = 正则抽出的 wire id 顺序",
@@ -652,8 +651,8 @@ let readme = readText(readmePath).replace(/\r\n/g, "\n")
 if (WRITE) {
   const why = typeof C.MAX_TOKENS_CAP !== "number"
     ? `${CTX_REL} 的常量抽不全`
-    : wireIds.length !== 14
-      ? "wire id 不是 14 个"
+    : wireIds.length === 0
+      ? "wire id 为空"
       : specs === null
         ? "modelSpecs() 不可用"
         : ""
@@ -711,13 +710,13 @@ if (readme !== null) {
     }
   }
 
-  // 模型表首列必须与源码的 14 个 wire id 逐行一致（手改表格是最常见的漂移形态）
+  // 模型表首列必须与源码的 wire id 逐行一致（手改表格是最常见的漂移形态）
   {
     const cur = blockBody(readme, "model-table")
     if (!cur.error) {
       const ids = [...cur.body.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map((m) => m[1])
-      ok(wireIds.length === 14 && ids.join("|") === wireIds.join("|"),
-        "README 模型表的 14 个 wire id 与源码逐行一致",
+      ok(wireIds.length === ids.length && ids.join("|") === wireIds.join("|"),
+        "README 模型表的 wire id 与源码逐行一致",
         `README：${ids.join(", ") || "(空)"}\n      源码：${wireIds.join(", ") || "(抽不到)"}`,
         "node scripts/check.mjs --write")
     }

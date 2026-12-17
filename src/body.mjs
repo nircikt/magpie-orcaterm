@@ -64,7 +64,9 @@ function thinkingParams(body, modelId) {
     body?.enableThinking === false ||
     (body?.reasoning && typeof body.reasoning === "object" && body.reasoning.enabled === false)
   const enabled = !disabled && requestWantsThinking(body)
-  const effort = ["low", "medium", "high", "max"].includes(raw) ? raw : "high"
+  let effort = ["low", "medium", "high", "max"].includes(raw) ? raw : "high"
+  // Hy4 / Hy4-flash 官方只给 high / off；低/超高按 high 处理。
+  if (modelId.startsWith("Hunyuan3/hy4") && (effort === "low" || effort === "max")) effort = "high"
   const params = {
     enabled,
     reasoning_effort: enabled ? effort : "no_think",

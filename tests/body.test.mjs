@@ -237,6 +237,13 @@ test("思考档位：reasoning_effort 映射到上游 thinking / reasoning_effor
   })
   assert.equal(kimi.temperature, 1)
   assert.equal(kimi.user.setting.temperature, 1, "Kimi-K3.1-Pro 只接受 temperature=1")
+
+  const hy4 = toUpstreamBody({
+    model: "hy4",
+    reasoning_effort: "max",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  assert.equal(hy4.reasoning_effort, "high", "Hy4 只支持 high/off，max 夹到 high")
 })
 
 test("toInputFiles：data URI 与 http(s) 都收，按出现顺序命名", () => {

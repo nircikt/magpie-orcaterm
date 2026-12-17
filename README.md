@@ -1,4 +1,4 @@
-> `0.6.2` · provider id `orcaterm`
+> `0.7.0` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -78,6 +78,7 @@ monthly allowance is exhausted.
 
 模型列表默认全部可见，但 Magpie 路由只会使用你 picked 的模型。需要全部启用时在
 Magpie 里全选，或逐个执行 `magpie provider models orcaterm +<model>`。
+也可以直接运行 `node scripts/expose-all.mjs --yes` 一键暴露 14 个模型。
 
 倍率来自官方 rainbow 内置模型表；官方改表后可运行：
 

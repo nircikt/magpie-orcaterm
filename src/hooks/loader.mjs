@@ -69,6 +69,7 @@ import { classifyUpstream, isAuthCode, isAuthFailure, isRateLimit, redactUrl, to
 import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
 import { authHeaders, credentialOf, csrfCode, parseCookiePair } from "../credential.mjs"
+import { invalidateUsage } from "./usage.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
@@ -575,6 +576,7 @@ async function handleChat(args, creds, state) {
     //   `X-Magpie-Sign-In: expired` 头，卡片直接显示「需要重新登录」。
     return errorResponse(401, SIGN_IN_HINT, { code: "sign_in_required", signIn: "expired" })
   }
+  invalidateUsage(cred.key)
 
   const prepared = prepareChat(body)
   const upstream = buildUpstream(prepared, cred)
