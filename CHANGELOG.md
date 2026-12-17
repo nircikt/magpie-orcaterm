@@ -1,3 +1,8 @@
+## 0.7.1 — 2026-12-18
+
+- `scripts/expose-all.mjs` 改用模型的展示名（带倍率）调用 `magpie provider models`，避免新版模型因基名不匹配只暴露 13/14；Windows 直接调用 `magpie.com`，不再使用 shell 拼接。
+- 验证：266/266 tests、check 84/84。
+
 ## 0.7.0 — 2026-12-18
 
 **把上一轮列出的 P1/P2 收口。**

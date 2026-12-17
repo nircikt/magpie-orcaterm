@@ -1,4 +1,4 @@
-> `0.7.0` · provider id `orcaterm`
+> `0.7.1` · provider id `orcaterm`
 
 # magpie-orcaterm
 

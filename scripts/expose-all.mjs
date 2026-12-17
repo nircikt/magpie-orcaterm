@@ -8,13 +8,14 @@ import { spawnSync } from "node:child_process"
 import { modelSpecs } from "../src/context.mjs"
 
 const run = process.argv.includes("--yes")
+const magpie = process.platform === "win32" ? "magpie.com" : "magpie"
 for (const spec of modelSpecs()) {
-  const args = ["provider", "models", "orcaterm", `+${spec.name}`]
+  const args = ["provider", "models", "orcaterm", `+${spec.displayName}`]
   if (!run) {
     console.log(`magpie ${args.join(" ")}`)
     continue
   }
-  const res = spawnSync("magpie", args, { stdio: "inherit", shell: process.platform === "win32" })
+  const res = spawnSync(magpie, args, { stdio: "inherit" })
   if (res.status !== 0) process.exit(res.status ?? 1)
 }
 if (run) console.log(`已暴露 ${modelSpecs().length} 个 orcaterm 模型`)
