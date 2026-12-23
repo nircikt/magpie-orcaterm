@@ -192,3 +192,24 @@ test("noteKeepAlive：记下凭据并只起一个定时器（可关可停）", a
   delete process.env.ORCATERM_KEEPALIVE
   assert.ok(true)
 })
+
+// ── 0.8.4：不轮换链路优先 ────────────────────────────────────────────────
+
+test("oauthCreds：有 ot_session 时 refresh 用它（不轮换），refreshToken 只做兜底", async () => {
+  const { oauthCreds } = await import("../src/hooks/methods.mjs")
+  const session = `8f1d9c1e-0c4b-4f0a-9d2e-1a2b3c4d5e6f.${"B".repeat(43)}`
+  const rotating = `233ca032-3c5f-437c-b992-8e754ac92a3e.94.${"A".repeat(43)}`
+  const withSession = oauthCreds({ accessToken: liveJwt(1), session, refreshToken: rotating, expiresAt: Date.now() + 7200_000, userId: "u1", nickname: "n" })
+  assert.equal(withSession.refresh, session)
+  assert.equal(withSession.metadata.ot_session, session)
+  assert.equal(withSession.metadata.refreshToken, rotating, "轮换凭据仍保留作兜底")
+
+  const onlyRotating = oauthCreds({ accessToken: liveJwt(2), refreshToken: rotating, expiresAt: Date.now() + 7200_000, userId: "u1" })
+  assert.equal(onlyRotating.refresh, rotating)
+  assert.equal(onlyRotating.metadata.ot_session, undefined)
+
+  // 拿到的 creds 直接喂给续期：session 路线优先，且不必消耗轮换凭据
+  const { kindOf, sessionOf } = await import("../src/hooks/refresh.mjs")
+  assert.equal(kindOf(withSession), "oauth")
+  assert.equal(sessionOf(withSession), session)
+})

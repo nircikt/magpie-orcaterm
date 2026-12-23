@@ -214,6 +214,8 @@ async function wechatScanCdp(started, options, signal) {
     //   （2026-12-01 实测两次，白扫两遍码）。
     return oauthCreds({
       accessToken: r.accessToken,
+      // 0.8.4：不轮换的 ot_session 一出现就优先用它（见 refresh.mjs 的路线表）
+      session: r.otSession,
       refreshToken: r.refreshToken,
       expiresAt: r.expiresAt,
       userId: r.userId,
@@ -555,6 +557,7 @@ async function captureAuthorize(options) {
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
         return oauthCreds({
           accessToken: r.accessToken,
+          session: r.otSession,
           refreshToken: r.refreshToken,
           expiresAt: r.expiresAt,
           userId: r.userId,
@@ -581,7 +584,7 @@ async function captureAuthorize(options) {
  *
  * @param {{ accessToken: string, session?: string, refreshToken?: string, expiresAt: number, userId?: string, nickname?: string }} o
  */
-function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
+export function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
   const uid = String(userId || "orcaterm-oauth")
   const label = nickname ? `OrcaTerm·${nickname}` : `OrcaTerm·${uid.slice(0, 8)}`
   const expires = Number(expiresAt) || 0
@@ -591,7 +594,9 @@ function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, u
     type: "success",
     access: String(accessToken),
     // ⚠ 必须有 refresh：没有它宿主不会落盘。
-    refresh: rt || sess || String(accessToken),
+    // 0.8.4：**不轮换的 session 优先**。轮换型 refreshToken 只有在没有 session 时才顶上来 ——
+    // 否则宿主每次到期都去消耗一枚会作废的凭据，闲置跨窗口就整条会话报废（2026-12-24 事故）。
+    refresh: sess || rt || String(accessToken),
     expires,
     accountId: label,
     uid,

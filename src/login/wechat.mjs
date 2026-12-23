@@ -437,11 +437,38 @@ export async function exchangeWechatCode({
     throw new LoginError("NO_USER", "换取结果里没有 userId，无法建立账号身份。请重新扫码。")
   }
   const expiresIn = Number(d.expiresIn) || 0
+  // ── 长期凭据：优先「不轮换」的那一枚（0.8.4）──────────────────────────────
+  //
+  // 上游的 exchange 响应里可能同时给两样东西：
+  //   · `ot_session`  —— 会话型 cookie 值，`OAuthIssueAccessToken` 可以**无限次**拿它换 JWT，
+  //                      换多少次都不会作废（⇒ 真正可以自动续期、永远不用重扫）；
+  //   · `refreshToken` —— 轮换型，续一次换一枚，旧的过窗口就死（2026-12-24 事故的根）。
+  // 老版本只取 refreshToken，等于主动挑了个会过期的。这里两样都收，让调用方优先用 session。
+  const otSession = String(d.ot_session ?? d.otSession ?? d.session ?? d.ot_session_id ?? "").trim()
+  // 诊断（只写字段名，绝不写值）：下次「到底是哪条链路」的疑问一眼就能回答。
+  {
+    const dbg =
+      process.env.ORCATERM_LOGIN_DEBUG_FILE ||
+      `${process.env.TEMP || process.env.TMPDIR || "."}/orcaterm-login-debug.log`
+    try {
+      const { appendFileSync } = await import("node:fs")
+      appendFileSync(
+        dbg,
+        `[${new Date().toISOString()}] exchange OK keys=${Object.keys(d).join(",")} ` +
+          `ot_session=${otSession ? `yes(len ${otSession.length})` : "no"} ` +
+          `refreshToken=${refreshTokenFor(d.refreshToken ?? d.refresh_token, token) ? "rotating" : "none"}\n`,
+      )
+    } catch {
+      /* 诊断失败不影响登录 */
+    }
+  }
   return {
     accessToken: token,
     // 只有和 accessToken 的 jti 配套的长效 refreshToken 才收；拿不到就是空串，
     // 此时续期会退回「拿 accessToken 去换」，行为和 0.4.10 一致（能续窗口更窄）。
     refreshToken: refreshTokenFor(d.refreshToken ?? d.refresh_token, token),
+    // 不轮换的会话凭据（有就用它，见 refresh.mjs 的路线表）
+    otSession,
     userId,
     nickname: String(d.providerUsername ?? ""),
     avatar: String(d.avatar ?? ""),

@@ -1,3 +1,16 @@
+## 0.8.4 — 2026-12-24
+
+**登录时就把「不轮换」的凭据抓住，新账号默认落在永久续期链路上。**
+
+- `exchangeWechatCode` 现在也读 `ot_session`（会话型、`OAuthIssueAccessToken` 可无限换、不作废旧值），
+  旧版只取轮换型 `refreshToken`，等于主动挑了个会过期作废的凭据。
+- `oauthCreds`：`refresh` 改为 **session 优先**（`sess || rt || access`），两枚都留在 metadata
+  （`ot_session` / `refreshToken`），续期路线表照旧按耐久性排。
+- 微信扫码与无浏览器兜底两条登录路都会把 `ot_session` 传下去。
+- 登录诊断：成功时向 `ORCATERM_LOGIN_DEBUG_FILE` 写一行「响应字段名 + 拿到了哪种长效凭据」
+  （只写字段名，不写值），下次"到底走哪条链路"一秒可查。
+- 验证：291/291 tests（新增 1 条：session 优先且仍保留轮换凭据兜底）、check 84/0、verify-release 7/7。
+
 ## 0.8.3 — 2026-12-24
 
 **把「2 小时要重扫」变成「永远自动续期」。**
