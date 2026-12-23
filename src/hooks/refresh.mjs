@@ -181,6 +181,56 @@ function kept(reason, code, original) {
   })
 }
 
+// ── 传输层抖动：一次 abort 不该终结整条续期链（0.8.2） ───────────────────────
+//
+// 2026-12-24 实测事故：access JWT 在 2026-12-22T22:55:58Z 到期；宿主在
+// 2026-12-23T19:40:15Z 唯一一次调 refresh 时网络被 abort（`This operation was aborted`），
+// 插件按「非终局」返回 kept，此后宿主没有重试 → 上游把整条 OAuth 会话回收，
+// 再续就是 SESSION_EXPIRED（终局）→ 账号只能重扫。
+// 结论：**传输层失败必须原地重试**（请求可能根本没发出去），否则一次抖动 = 永久掉线。
+
+/** 传输层抖动（请求可能没发出去）—— 值得原地重试，不是上游拒绝。 */
+const TRANSIENT_RE =
+  /aborted|timed?\s?out|timeout|ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|socket hang up|fetch failed|network|net::|TLS/i
+
+/**
+ * 这个错误是「网络没通」还是「上游明确拒绝」。
+ *
+ * 只有前者能重试：重试终局码（SESSION_EXPIRED 等）没有任何意义，还会撞节奏风控。
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isTransientAuthError(err) {
+  if (!err) return false
+  const code = String(err.code ?? "").toUpperCase()
+  if (code === "NETWORK" || code === "REFRESH_LOCK_TIMEOUT") return true
+  if (err.name === "AbortError" || err.name === "TimeoutError") return true
+  return TRANSIENT_RE.test(String(err.message ?? err))
+}
+
+/**
+ * 传输层失败原地重试（默认 3 次，400ms / 1200ms 退避）。
+ *
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @param {{ attempts?: number, delays?: number[] }} [options]
+ * @returns {Promise<T>}
+ */
+export async function withTransientRetry(fn, { attempts = 3, delays = [400, 1200] } = {}) {
+  let last
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn()
+    } catch (err) {
+      last = err
+      if (i === attempts - 1 || !isTransientAuthError(err)) throw err
+      await SLEEP(delays[Math.min(i, delays.length - 1)] ?? 0)
+    }
+  }
+  throw last
+}
+
 
 /** 终局失效才 expired；其余抖动一律 kept（不伪造新 token）。 */
 function refreshFailure(err, original) {
@@ -231,13 +281,15 @@ async function refreshAccountOnce(creds, options = {}) {
   try {
     // ① 官方长效 refreshToken 优先：这是唯一「过了 2 小时还能续」的凭据。
     if (refreshToken) {
-      const renewed = await refreshOAuthToken(token, {
-        base,
-        fetchImpl,
-        now,
-        timeoutMs: options.timeoutMs,
-        refreshToken,
-      })
+      const renewed = await withTransientRetry(() =>
+        refreshOAuthToken(token, {
+          base,
+          fetchImpl,
+          now,
+          timeoutMs: options.timeoutMs,
+          refreshToken,
+        }),
+      )
       return mergeCreds(original, {
         access: renewed.accessToken,
         // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
@@ -253,13 +305,15 @@ async function refreshAccountOnce(creds, options = {}) {
     }
 
     if (session) {
-      const issued = await issueAccessToken({
-        session,
-        base: base ?? OAUTH_BASE,
-        fetchImpl,
-        timeoutMs: options.timeoutMs,
-        now,
-      })
+      const issued = await withTransientRetry(() =>
+        issueAccessToken({
+          session,
+          base: base ?? OAUTH_BASE,
+          fetchImpl,
+          timeoutMs: options.timeoutMs,
+          now,
+        }),
+      )
       return mergeCreds(original, {
         access: issued.accessToken,
         expires: issued.expiresAt,
@@ -276,7 +330,9 @@ async function refreshAccountOnce(creds, options = {}) {
 
     // ② 老账号（只有 2 小时 JWT、手里没有长效凭据）：只能拿 accessToken 去换。
     //   上游只在临期窗口内认这条路，过期后整条会话回收 → SESSION_EXPIRED。
-    const renewed = await refreshOAuthToken(token, { base, fetchImpl, now, timeoutMs: options.timeoutMs })
+    const renewed = await withTransientRetry(() =>
+      refreshOAuthToken(token, { base, fetchImpl, now, timeoutMs: options.timeoutMs }),
+    )
     return mergeCreds(original, {
       access: renewed.accessToken,
       expires: renewed.expiresAt,
@@ -499,6 +555,94 @@ export async function refreshAccount(creds, options = {}) {
   } finally {
     if (REFRESH_INFLIGHT.get(key) === task) REFRESH_INFLIGHT.delete(key)
   }
+}
+
+// ── 请求时自愈：preflight（0.8.2） ──────────────────────────────────────────
+//
+// 宿主的 refresh 是**懒触发**：只在「用到这个 provider 且凭据临期」时调一次。
+// 2026-12-24 的事故里，那一次恰好被网络 abort 掉，之后整晚没人再调 →
+// 一个本可救活的账号变成 SESSION_EXPIRED 终局。
+//
+// 所以把「临期/已过期就先续一次」挪到 loader 的请求路径上：只要还有长效凭据（refreshToken /
+// ot_session），每一个到来的请求都是一次自救机会；真的续不动了，就明确回 401 +
+// `X-Magpie-Sign-In: expired`，让卡片提示重新登录，而不是拿死 token 去打上游换一个
+// 「API 密钥无效」。
+//
+// ⚠ loader 没有回写宿主的入口，续出来的新 token 靠两点保持不重复消耗：
+//   · 进程内 REFRESH_INFLIGHT 单飞；
+//   · 跨进程 journal（withRefreshLock 里那把锁 + 加密 journal）——
+//     刚续出来的凭据在 journal 里，下一次 preflight 直接命中，不再打网络。
+
+/** 距到期多久就在请求路径上先续一次。必须 > 一次请求的准备时间，且远小于 2h 生命期。 */
+export const PREFLIGHT_LEAD_MS = 90_000
+
+/** 给 preflight 一个硬上限：续期再慢也不能把聊天请求卡死。 */
+function withDeadline(promise, ms, label) {
+  let timer = null
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时（${ms}ms）`)), ms)
+    timer.unref?.()
+  })
+  return Promise.race([promise, guard]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
+/**
+ * 请求路径上的凭据自愈。
+ *
+ * 返回：
+ *   `{ creds, renewed, expired, reason }`
+ *   · `renewed` 为真 → 用返回的 creds（新 token）；
+ *   · `expired` 为真 → **真的没得用了**（JWT 已过期且续期失败/终局），调用方应回 401；
+ *   · 其余情况原样放行（不动网络，也不拦请求）。
+ *
+ * 判定「真的没得用」只看一件事：手里这枚 JWT 是否已过期。上游回终局码但本地 token
+ * 还没过期时仍放行 —— 让那枚 token 用满它自己的 2 小时，比提前把好请求打死更划算。
+ *
+ * @param {any} creds 宿主给的账号对象
+ * @param {{
+ *   leadMs?: number,
+ *   timeoutMs?: number,
+ *   fetchImpl?: typeof fetch,
+ *   now?: () => number,
+ *   force?: boolean,
+ * }} [options]
+ * @returns {Promise<{ creds: any, renewed: boolean, expired: boolean, reason: string }>}
+ */
+export async function ensureFresh(creds, options = {}) {
+  const original = creds && typeof creds === "object" ? creds : {}
+  const { leadMs = PREFLIGHT_LEAD_MS, timeoutMs = 5_000, fetchImpl, now = Date.now, force = false } = options
+  const pass = (extra = {}) => ({ creds: original, renewed: false, expired: false, reason: "", ...extra })
+
+  if (kindOf(original) !== "oauth") return pass()
+
+  const exp = expiryOf(original, now)
+  // exp 未知（老账号没有 expires 也没有 exp 声明）→ 不猜，交给上游 401 分流。
+  if (!exp) return pass()
+  if (!force && exp - now() > leadMs) return pass()
+
+  const before = tokenOf(original)
+  let out
+  try {
+    // ⚠ 不带 force：让 withRefreshLock 的 journal 短路生效（另一个进程刚续过就直接复用）。
+    out = await withDeadline(
+      refreshAccount(original, { fetchImpl, now, timeoutMs }),
+      timeoutMs + 1_500,
+      "凭据续期",
+    )
+  } catch (err) {
+    const reason = String(err?.message ?? err ?? "续期失败")
+    return pass({ expired: exp <= now(), reason })
+  }
+
+  const after = tokenOf(out)
+  const nextExp = expiryOf(out, now)
+  if (nextExp > now()) {
+    return { creds: out, renewed: Boolean(after && after !== before), expired: false, reason: "" }
+  }
+  const reason = String(out?.metadata?.lastRefreshError?.message ?? "续期失败")
+  return pass({ expired: true, reason })
 }
 
 /**

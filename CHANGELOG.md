@@ -1,3 +1,19 @@
+## 0.8.2 — 2026-12-24
+
+**修「已显示登录，但每个请求都失败：API 密钥无效」。**
+
+- 真因（2026-12-24 本机实测）：access JWT 于 `2026-12-22T22:55:58Z` 到期；宿主唯一一次 `auth.refresh` 在
+  `2026-12-23T19:40:15Z` 被网络 abort（`This operation was aborted`）→ 插件按「非终局」返回 kept →
+  此后没有重试 → 上游回收整条 OAuth 会话（`OAuthRefreshToken` 回 `SESSION_EXPIRED`，已是终局）→
+  死 token 继续发往 `/assistant/chat`，上游回 `401 / code 10050000`，宿主把它显示成「API 密钥无效」。
+- `auth.refresh`：传输层失败（abort / timeout / ECONNRESET / socket hang up…）原地重试 3 次
+  （400ms / 1200ms 退避）；终局码（`SESSION_EXPIRED` / `INVALID_REFRESH_TOKEN`…）不重试，避免撞节奏风控。
+- loader 新增请求时自愈：JWT 距到期 ≤ 90s（或已过期）时先续一次再出网；还有长效凭据就顺手救活，
+  真续不动就回 `401` + `X-Magpie-Sign-In: expired`，消息直接写明「请重新登录：`magpie plugin login orcaterm`」，
+  不再让用户看到「API 密钥无效」这种误导读法。`ORCATERM_PREFLIGHT=0` 可关。
+- 自愈本身永不拦请求：它抛错只记 debug 日志，请求照常按旧路径走。
+- 验证：280/280 tests（新增 `tests/preflight.test.mjs` 12 条）、真机非流式 200、死凭据路径实测 264ms 内返回可操作 401。
+
 ## 0.8.1 — 2026-12-18
 
 - 流式请求改为先聚合上游完整响应：若只有 reasoning 没有最终答复，自动追加“只给最终答复”回灌重试，最多两次，成功后才输出 SSE。

@@ -1,4 +1,4 @@
-> `0.8.1` · provider id `orcaterm`
+> `0.8.2` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -131,4 +131,5 @@ not execute client tools and only emits `action:"review"`. Images are supported 
 Debugging switches: `ORCATERM_REFRESH_LEAD_MS`, `ORCATERM_CONTEXT_TOKENS`,
 `ORCATERM_TRIM_CHARS`, `ORCATERM_STREAM_IDLE_MS`, `ORCATERM_DEBUG_FILE`,
 `ORCATERM_MIN_INTERVAL_MS`, `ORCATERM_LOGIN_MODE`, `ORCATERM_LOGIN_DEBUG_FILE`,
-`ORCATERM_DIRECT_FETCH`, `ORCATERM_TRANSPORT`, `ORCATERM_STATE_DIR`.
+`ORCATERM_DIRECT_FETCH`, `ORCATERM_TRANSPORT`, `ORCATERM_STATE_DIR`,
+`ORCATERM_PREFLIGHT` (`0` turns off the request-time renew in the loader).

@@ -70,6 +70,7 @@ import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
 import { authHeaders, credentialOf, csrfCode, parseCookiePair } from "../credential.mjs"
 import { invalidateUsage } from "./usage.mjs"
+import { ensureFresh } from "./refresh.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
@@ -121,6 +122,22 @@ const SIGN_IN_HEADER = "X-Magpie-Sign-In"
 const SIGN_IN_HINT =
   "尚未登录腾讯云 OrcaTerm。推荐用「微信扫码登录」（ot_session，权限面只有 OrcaTerm）；" +
   "也可以粘贴控制台 cookie（uin=…; skey=…，权限面是整个腾讯云控制台）。"
+
+/**
+ * 凭据过期且续不动时的提示（0.8.2）。
+ *
+ * 为什么不再让上游去回这句话：上游对过期 AccessToken 只回 `code 10050000`，
+ * 宿主/客户端会把它显示成「API 密钥无效」——用户看到的是「密钥坏了」，
+ * 而真相是「登录态过期了，需要重新扫码」。这两件事的处理方式完全不同。
+ */
+function signInExpiredHint(reason) {
+  const why = String(reason ?? "").trim()
+  return (
+    `OrcaTerm 登录态已过期，且无法自动续期${why ? `（${why}）` : ""}。` +
+    "请重新登录：magpie plugin login orcaterm；" +
+    "或粘贴控制台 Cookie（uin=…; skey=…）走权限面更大的旧链路。"
+  )
+}
 
 // ── 小工具 ───────────────────────────────────────────────────────────
 
@@ -566,9 +583,29 @@ function debugLog(line) {
   }
 }
 
+/**
+ * 请求路径上的凭据自愈（0.8.2）。`ORCATERM_PREFLIGHT=0` 可关。
+ *
+ * 这里**永不抛错**：自愈只是加分项，它出的任何问题都必须让原请求照常往下走
+ * （最差退回「拿旧 token 打上游 → 401 分流」的老行为），不能变成一个新的故障点。
+ *
+ * @param {any} creds
+ * @returns {Promise<{ creds: any, renewed: boolean, expired: boolean, reason: string }>}
+ */
+async function preflightCredential(creds) {
+  const idle = { creds, renewed: false, expired: false, reason: "" }
+  if (String(process.env.ORCATERM_PREFLIGHT ?? "1").trim() === "0") return idle
+  try {
+    return await ensureFresh(creds)
+  } catch (err) {
+    debugLog(`preflight threw msg=${String(err?.message ?? err).slice(0, 200)}`)
+    return idle
+  }
+}
+
 async function handleChat(args, creds, state) {
   const body = args && typeof args === "object" ? args : {}
-  const cred = credentialOf(creds)
+  let cred = credentialOf(creds)
   if (!cred) {
     // 未登录：明确 401 + 重新登录信号。
     // ⚠ 这是**相对 1111 的有意改进**：1111 在这里 `return {}`，magpie 会把它当成
@@ -576,6 +613,19 @@ async function handleChat(args, creds, state) {
     //   `X-Magpie-Sign-In: expired` 头，卡片直接显示「需要重新登录」。
     return errorResponse(401, SIGN_IN_HINT, { code: "sign_in_required", signIn: "expired" })
   }
+
+  // 请求时自愈（0.8.2）：宿主的 refresh 是懒触发的，一次被 abort 掉就可能再也等不到下一次。
+  // 这里在真正出网前补一次：还有长效凭据就顺手续，真续不动就明确告诉用户重新登录。
+  const fresh = await preflightCredential(creds)
+  if (fresh.expired) {
+    return errorResponse(401, signInExpiredHint(fresh.reason), {
+      code: "sign_in_expired",
+      type: "authentication_error",
+      signIn: "expired",
+    })
+  }
+  if (fresh.renewed) cred = credentialOf(fresh.creds) ?? cred
+
   invalidateUsage(cred.key)
 
   const prepared = prepareChat(body)
