@@ -1,3 +1,25 @@
+## 0.8.5 — 2026-12-24
+
+**备用钥匙：主 refreshToken 被判死时，用另一条并行会话救回来（不必重扫）。**
+
+今天把「不轮换链路」彻底查清了，结论三条（都留了证据）：
+
+1. 微信 `POST /oauth/wechat/exchange` 的响应里**没有** `ot_session`，只有轮换型 `refreshToken`
+   （真机字段：`userId,providerUsername,avatar,accessToken,expiresIn,refreshToken`）。
+2. 控制台扫码拿到 `uin`+`skey` 后访问 `orcaterm.ai/terminal`，**仍铸不出 `ot_session`**
+   （cookie 只有 `ot_sid`/`lifeId`），和源码里 2026-11-30 的实测记录一致。
+3. 控制台 cookie 链路上游直接拒：`VERIFY_SKEY_UIN_FAILED`。
+
+所以「真·不轮换」在这个账号/当前上游不可得。能做的是把轮换链路做到掉不了：
+
+- **备用钥匙**（本版）：`metadata.spareRefresh` 存另一条独立微信会话的 refreshToken。
+  实测上游允许同账号并存多条会话（06:25 那条在 07:17 再登录后仍能换出 JWT）。
+  主钥匙终局失败时，`refresh.mjs` 自动降级到备用钥匙，成功后把它**提升为主钥匙**
+  并删掉已死的旧值（`spareUsedAt` 留痕）。
+- `scripts/arm-spare.mjs`：装/查备用钥匙。会先轮换一次验证它活着，再写入。
+  `node scripts/arm-spare.mjs <token>` / `--from-backup <bak 文件>` / `--show`。
+- `oauthCreds` 新增 `spare` 参数；登录路本身不变（一次扫码只产一枚钥匙）。
+- 验证：293/293 tests（新增 2 条：主死备活能救回并提升、主活不动备用）、check 84/0。
 ## 0.8.4 — 2026-12-24
 
 **登录时就把「不轮换」的凭据抓住，新账号默认落在永久续期链路上。**
@@ -608,3 +630,4 @@ node --test                # 纯单元测试，不联网
 - 鉴权判据、HTTP 恒 200、三套 SSE 正文来源都是从上游实测返回里得出的，不是推断；
   实测时间与原始返回见 `SPEC.md` 第 1 节。
 - 已知未覆盖：真凭据打一次上游（自检不联网）、429 真实命中、工具桥 `all` 档的远端语义。
+

@@ -213,3 +213,36 @@ test("oauthCreds：有 ot_session 时 refresh 用它（不轮换），refreshTok
   assert.equal(kindOf(withSession), "oauth")
   assert.equal(sessionOf(withSession), session)
 })
+const SPARE = `aaaaaaaa-1111-2222-3333-444444444444.94.${"S".repeat(43)}`
+
+function onlyRotatingCreds() {
+  const base = bothCreds({ access: expiredJwt() })
+  base.metadata = { kind: "oauth", refreshToken: REFRESH, openid: "974999911661", userId: "974999911661", expires: Date.now() - 60_000, spareRefresh: SPARE }
+  return base
+}
+
+test("备用钥匙：主 refreshToken 终局时用另一条会话救回来并提升为主", async () => {
+  const next = liveJwt(5)
+  const fetchImpl = fakeFetch((url, n) => {
+    if (url.includes("OAuthRefreshToken")) return n === 1 ? expiredCode() : { data: { Response: { AccessToken: next, refreshToken: `${jtiOf(5)}.94.${"T".repeat(43)}` } } }
+    throw new Error("不该打别的接口: " + url)
+  })
+  const out = await ensureFresh(onlyRotatingCreds(), { fetchImpl, force: true })
+  assert.equal(fetchImpl.calls.length, 2, "先试主钥匙，再试备用钥匙")
+  assert.equal(out.creds.access, next)
+  assert.equal(out.creds.metadata.spareRefresh, undefined, "用过的备用钥匙要被清掉")
+  assert.ok(String(out.creds.refresh).startsWith(jtiOf(5)), "新 token 被提升为主钥匙")
+})
+
+test("备用钥匙：主钥匙能用时不去碰它", async () => {
+  const next = liveJwt(6)
+  const fetchImpl = fakeFetch((url) => {
+    if (url.includes("OAuthRefreshToken")) return { data: { Response: { AccessToken: next, refreshToken: REFRESH } } }
+    throw new Error("不该打别的接口: " + url)
+  })
+  const out = await ensureFresh(onlyRotatingCreds(), { fetchImpl, force: true })
+  assert.equal(fetchImpl.calls.length, 1)
+  assert.equal(out.creds.metadata.spareRefresh, SPARE, "备用钥匙保留，等下一次真需要时再用")
+})
+
+

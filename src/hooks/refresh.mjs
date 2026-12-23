@@ -117,6 +117,21 @@ export function tokenOf(creds) {
 }
 
 /**
+ * 取「备用钥匙」—— 另一条独立会话的轮换型 refreshToken（0.8.5）。
+ *
+ * 为什么有用：上游允许同一个账号并存多条微信 OAuth 会话（2026-12-24 实测：06:25 那条
+ * 在 07:17 又登录一次之后仍然能换出 JWT）。主钥匙一旦因为「闲置跨过轮换窗口」被判死，
+ * 备用钥匙往往还活着 —— 拿它救回来就不用让用户重扫。
+ *
+ * @param {any} creds
+ * @returns {string}
+ */
+export function spareTokenOf(creds) {
+  const s = String(creds?.metadata?.spareRefresh ?? "").trim()
+  return looksLikeRefreshToken(s) ? s : ""
+}
+
+/**
  * 凭据的到期时刻（epoch ms）。取不到返回 0。
  *
  * `expires` 优先；没有就从 JWT 的 `exp` 推（秒 → 毫秒）。
@@ -281,6 +296,7 @@ async function refreshAccountOnce(creds, options = {}) {
 
   const session = sessionOf(original)
   const refreshToken = refreshTokenOf(original)
+  const spareToken = spareTokenOf(original)
   const token = tokenOf(original)
 
   // 什么都没得续（既没 refreshToken、没 session，也没 JWT）：原样返回，让 loader 去报「未登录」。
@@ -364,9 +380,40 @@ async function refreshAccountOnce(creds, options = {}) {
     })
   }
 
+  // 备用钥匙路线（0.8.5）：主 refreshToken 被判死后，用另一条会话的 token 救回来。
+  // 成功即提升为主钥匙，并清掉已经死掉的旧值。
+  const spareRoute = async () => {
+    const renewed = await withTransientRetry(() =>
+      refreshOAuthToken(token, {
+        base,
+        fetchImpl,
+        now,
+        timeoutMs: options.timeoutMs,
+        refreshToken: spareToken,
+      }),
+    )
+    const promoted = renewed.refreshToken || spareToken
+    const meta = {
+      expires: renewed.expiresAt,
+      refreshedAt: now(),
+      refreshToken: promoted,
+      spareUsedAt: now(),
+    }
+    meta.kind = "oauth"
+    const merged = mergeCreds(original, {
+      access: renewed.accessToken,
+      refresh: promoted,
+      expires: renewed.expiresAt,
+      metadata: meta,
+    })
+    if (merged?.metadata && merged.metadata.spareRefresh) delete merged.metadata.spareRefresh
+    return merged
+  }
+
   const ordered = []
   if (session) ordered.push(sessionRoute)
   if (refreshToken) ordered.push(refreshTokenRoute)
+  if (spareToken) ordered.push(spareRoute)
   if (!session && !refreshToken) ordered.push(legacyRoute)
 
   const failures = []

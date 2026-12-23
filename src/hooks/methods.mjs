@@ -584,12 +584,13 @@ async function captureAuthorize(options) {
  *
  * @param {{ accessToken: string, session?: string, refreshToken?: string, expiresAt: number, userId?: string, nickname?: string }} o
  */
-export function oauthCreds({ accessToken, session = "", refreshToken = "", expiresAt, userId = "", nickname = "" }) {
+export function oauthCreds({ accessToken, session = "", refreshToken = "", spare = "", expiresAt, userId = "", nickname = "" }) {
   const uid = String(userId || "orcaterm-oauth")
   const label = nickname ? `OrcaTerm·${nickname}` : `OrcaTerm·${uid.slice(0, 8)}`
   const expires = Number(expiresAt) || 0
   const rt = String(refreshToken || "").trim()
   const sess = String(session || "").trim()
+  const sp = String(spare || "").trim()
   return {
     type: "success",
     access: String(accessToken),
@@ -604,6 +605,7 @@ export function oauthCreds({ accessToken, session = "", refreshToken = "", expir
       kind: "oauth",
       ...(sess ? { ot_session: sess } : {}),
       ...(rt ? { refreshToken: rt } : {}),
+      ...(sp ? { spareRefresh: sp } : {}),
       openid: String(userId || ""),
       userId: String(userId || ""),
       ...(nickname ? { nickname } : {}),
