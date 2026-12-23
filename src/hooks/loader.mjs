@@ -70,7 +70,7 @@ import { createPacer } from "../pacing.mjs"
 import { httpFetch } from "../net.mjs"
 import { authHeaders, credentialOf, csrfCode, parseCookiePair } from "../credential.mjs"
 import { invalidateUsage } from "./usage.mjs"
-import { ensureFresh } from "./refresh.mjs"
+import { ensureFresh, noteKeepAlive } from "./refresh.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
@@ -625,6 +625,8 @@ async function handleChat(args, creds, state) {
     })
   }
   if (fresh.renewed) cred = credentialOf(fresh.creds) ?? cred
+  // 每次真实请求都给心跳补一次「最新凭据」，让定时器在空闲期也能续（0.8.3）。
+  noteKeepAlive(fresh.renewed ? fresh.creds : creds)
 
   invalidateUsage(cred.key)
 

@@ -1,3 +1,18 @@
+## 0.8.3 — 2026-12-24
+
+**把「2 小时要重扫」变成「永远自动续期」。**
+
+- **续期路线按耐久性重排**：`__Secure-ot_session`（不轮换，可无限换 JWT）优先，轮换型 `refreshToken` 次之，
+  老账号 JWT 末位。0.8.1 及以前是 refreshToken 优先 —— 一个有 session 的账号会被轮换型凭据拖死。
+  多条路线并存时先收集失败，只有全部终局才判 `expired`（session 死但 refreshToken 活着 = 账号没死）。
+- **心跳续期**：宿主每次轮询额度（`auth.usage`，实测一直在刷）顺手看一眼凭据；插件自己再起一个
+  10 分钟定时器（unref）。距到期 30 分钟就续（`ORCATERM_KEEPALIVE_LEAD_MS` / `ORCATERM_KEEPALIVE_INTERVAL_MS`，
+  `ORCATERM_KEEPALIVE=0` 关闭），永不跨过轮换会话窗口。60 秒内只续一次，避免轮询与定时器重复出网。
+- **journal key 改成账号身份**（原来是凭据材料）：轮换换了 token 之后，宿主手里那枚旧凭据仍能命中
+  journal 里最新的一枚，不会拿旧 refreshToken 打上游把自己打成 `INVALID_REFRESH_TOKEN`（需要重新登录）。
+- 未登录/续不动仍走 0.8.2 的可操作 401（`X-Magpie-Sign-In: expired` + `magpie plugin login orcaterm`）。
+- 验证：290/290 tests（新增 `tests/keepalive.test.mjs` 10 条）、check 84/0、verify-release 7/7、真机 SSE 200 全流。
+
 ## 0.8.2 — 2026-12-24
 
 **修「已显示登录，但每个请求都失败：API 密钥无效」。**

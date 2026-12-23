@@ -22,7 +22,7 @@
 //   一律原样返回 —— 把一个好账号标成「需要重新登录」比不续期更糟。
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -244,6 +244,21 @@ function refreshFailure(err, original) {
 }
 
 /**
+ * 这条错误是不是「上游明确拒绝」（终局），而不是「网络没通」（可重试）。
+ *
+ * 与 refreshFailure 同一套判据，但**不抛错** —— 多条续期路线并存时要先收集所有结果，
+ * 再决定定性（session 死但 refreshToken 还活着 = 账号没死）。
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isTerminalAuthError(err) {
+  if (!err) return false
+  if (err instanceof LoginError && err.code === "EXPIRED") return true
+  return FATAL_RE.test(String(err.message ?? err))
+}
+
+/**
  * 续期核心（钩子和测试都走这里）。
  *
  * @param {any} creds 宿主给的账号对象
@@ -278,58 +293,67 @@ async function refreshAccountOnce(creds, options = {}) {
     if (exp && exp - now() > REFRESH_LEAD_GUARD_MS) return mergeCreds(original, {})
   }
 
-  try {
-    // ① 官方长效 refreshToken 优先：这是唯一「过了 2 小时还能续」的凭据。
-    if (refreshToken) {
-      const renewed = await withTransientRetry(() =>
-        refreshOAuthToken(token, {
-          base,
-          fetchImpl,
-          now,
-          timeoutMs: options.timeoutMs,
-          refreshToken,
-        }),
-      )
-      return mergeCreds(original, {
-        access: renewed.accessToken,
-        // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
-        ...(renewed.refreshToken ? { refresh: renewed.refreshToken } : {}),
-        expires: renewed.expiresAt,
-        metadata: {
-          kind: "oauth",
-          expires: renewed.expiresAt,
-          refreshedAt: now(),
-          ...(renewed.refreshToken ? { refreshToken: renewed.refreshToken } : {}),
-        },
-      })
-    }
-
-    if (session) {
-      const issued = await withTransientRetry(() =>
-        issueAccessToken({
-          session,
-          base: base ?? OAUTH_BASE,
-          fetchImpl,
-          timeoutMs: options.timeoutMs,
-          now,
-        }),
-      )
-      return mergeCreds(original, {
-        access: issued.accessToken,
+  // ═══ 续期路线表（0.8.3）═══
+  //
+  // 顺序按「耐久性」排，而不是按历史习惯：
+  //   ① `__Secure-ot_session` —— **不轮换**：同一枚 session 可以无限次换 JWT，
+  //      换出来的每一枚都是 2 小时，但 session 本身长期有效。⇒ 真正可以「自动续期」。
+  //   ② 官方长效 refreshToken —— 轮换型：每次续都会换一枚新的，旧的在短时间后作废，
+  //      所以**必须在它自己的会话窗口内续**；一旦空闲跨过窗口，上游就回 SESSION_EXPIRED 终局。
+  //   ③ 老账号（只有 JWT）：只能在临期窗口内换，过期即 SESSION_EXPIRED。
+  //
+  // ⚠ 0.8.1 及以前是「refreshToken 优先」。那等于把耐久性最好的通道排在后面：
+  //   一个同时有 session 的账号，会被轮换型凭据拖死（2026-12-24 实测事故就是这条路）。
+  /** 每条路线：成功返回合并后的 creds，失败抛错（错误进 failures 供最后定性）。 */
+  const sessionRoute = async () => {
+    const issued = await withTransientRetry(() =>
+      issueAccessToken({
+        session,
+        base: base ?? OAUTH_BASE,
+        fetchImpl,
+        timeoutMs: options.timeoutMs,
+        now,
+      }),
+    )
+    return mergeCreds(original, {
+      access: issued.accessToken,
+      expires: issued.expiresAt,
+      metadata: {
+        kind: "oauth",
+        ot_session: session,
         expires: issued.expiresAt,
-        metadata: {
-          kind: "oauth",
-          ot_session: session,
-          expires: issued.expiresAt,
-          refreshedAt: now(),
-          ...(issued.userId ? { userId: issued.userId, openid: original?.metadata?.openid || issued.userId } : {}),
-          ...(issued.claims?.nickname ? { nickname: issued.claims.nickname } : {}),
-        },
-      })
-    }
+        refreshedAt: now(),
+        ...(issued.userId ? { userId: issued.userId, openid: original?.metadata?.openid || issued.userId } : {}),
+        ...(issued.claims?.nickname ? { nickname: issued.claims.nickname } : {}),
+      },
+    })
+  }
 
-    // ② 老账号（只有 2 小时 JWT、手里没有长效凭据）：只能拿 accessToken 去换。
-    //   上游只在临期窗口内认这条路，过期后整条会话回收 → SESSION_EXPIRED。
+  const refreshTokenRoute = async () => {
+    const renewed = await withTransientRetry(() =>
+      refreshOAuthToken(token, {
+        base,
+        fetchImpl,
+        now,
+        timeoutMs: options.timeoutMs,
+        refreshToken,
+      }),
+    )
+    return mergeCreds(original, {
+      access: renewed.accessToken,
+      // refreshToken 若被上游轮换就同步换掉；没轮换则保持原值（mergeCreds 会保留旧值）
+      ...(renewed.refreshToken ? { refresh: renewed.refreshToken } : {}),
+      expires: renewed.expiresAt,
+      metadata: {
+        kind: "oauth",
+        expires: renewed.expiresAt,
+        refreshedAt: now(),
+        ...(renewed.refreshToken ? { refreshToken: renewed.refreshToken } : {}),
+      },
+    })
+  }
+
+  const legacyRoute = async () => {
     const renewed = await withTransientRetry(() =>
       refreshOAuthToken(token, { base, fetchImpl, now, timeoutMs: options.timeoutMs }),
     )
@@ -338,17 +362,37 @@ async function refreshAccountOnce(creds, options = {}) {
       expires: renewed.expiresAt,
       metadata: { expires: renewed.expiresAt, refreshedAt: now() },
     })
-  } catch (err) {
-    // 老账号（无长效凭据）续期被拒时，只要自己这枚 JWT 还没过期就还能聊天：
-    // 此时标 expired 会把好账号打死（社区 #675 里 0.1.5 修的正是这个）。
-    if (!refreshToken && !session) {
-      const exp = expiryOf(original, now)
-      if (exp && exp > now()) {
-        return kept(String(err?.message ?? err ?? "续期失败"), "SESSION_EXPIRED_UNRENEWABLE", original)
-      }
-    }
-    return refreshFailure(err, original)
   }
+
+  const ordered = []
+  if (session) ordered.push(sessionRoute)
+  if (refreshToken) ordered.push(refreshTokenRoute)
+  if (!session && !refreshToken) ordered.push(legacyRoute)
+
+  const failures = []
+  for (const route of ordered) {
+    try {
+      return await route()
+    } catch (err) {
+      failures.push(err)
+    }
+  }
+
+  // 全部路线失败 → 定性。
+  // 老账号（无长效凭据）续期被拒时，只要自己这枚 JWT 还没过期就还能聊天：
+  // 此时标 expired 会把好账号打死（社区 #675 里 0.1.5 修的正是这个）。
+  const last = failures[failures.length - 1]
+  if (!refreshToken && !session) {
+    const exp = expiryOf(original, now)
+    if (exp && exp > now()) {
+      return kept(String(last?.message ?? last ?? "续期失败"), "SESSION_EXPIRED_UNRENEWABLE", original)
+    }
+  }
+
+  // 只要有一条路线给出的是终局判据，就按终局处理（session 死 + refreshToken 死 = 真死了）；
+  // 全是传输层抖动则 kept，等下一次心跳再来。
+  const terminal = failures.find((err) => isTerminalAuthError(err))
+  return refreshFailure(terminal ?? last, original)
 }
 
 /** 同一枚轮换 refreshToken 只允许一个刷新在飞；并发加入者共享结果。 */
@@ -526,7 +570,18 @@ async function withRefreshLock(key, fn) {
 }
 
 function refreshKey(creds) {
-  const material = refreshTokenOf(creds) || sessionOf(creds) || tokenOf(creds)
+  // ⚠ 0.8.3：key 从「凭据材料」改成「账号身份」。
+  //
+  // 为什么必须改：轮换型 refreshToken 每续一次就换一枚新的，用材料做 key 意味着
+  // **续期之后 key 就变了** —— 下一个持有旧凭据的调用者（宿主内存里那份）会算出一个
+  // 都没有的 key，于是跳过 journal、拿旧 refreshToken 去打上游 → INVALID_REFRESH_TOKEN
+  // → 把好账号标成「需要重新登录」。改成身份 key 后，任何持有同一账号（哪怕旧凭据）
+  // 的调用者都能命中 journal 里最新那枚，宿主的 refresh 会顺手把新凭据写回去。
+  const meta = creds?.metadata && typeof creds.metadata === "object" ? creds.metadata : {}
+  const identity = String(meta.userId ?? meta.openid ?? meta.uin ?? creds?.uid ?? creds?.accountId ?? "").trim()
+  const material = identity
+    ? `orcaterm:${identity}`
+    : refreshTokenOf(creds) || sessionOf(creds) || tokenOf(creds)
   if (!material) return ""
   return createHash("sha256").update(String(material)).digest("hex").slice(0, 24)
 }
@@ -645,6 +700,115 @@ export async function ensureFresh(creds, options = {}) {
   return pass({ expired: true, reason })
 }
 
+// ── 心跳续期：让「2 小时」变成「永远」（0.8.3）───────────────────────────────
+//
+// 0.8.2 把续期挪到了请求路径上（preflight），但**没人来请求就不会续**：
+// 2026-12-24 的事故里，账号正是从 12-22 22:55 到期后闲置 20 小时才被发现。
+// 这里补上心跳：
+//   · 宿主每隔几分钟就会问一次额度（`auth.usage`，实测 quotas.json 一直在刷新），
+//     顺手在这里看一眼凭据；
+//   · 另外起一个自己的定时器（10 分钟一次，unref，不影响进程退出），
+//     免得某个宿主版本不轮询额度就一直没人管；
+//   · 距到期还有 30 分钟就续（`ORCATERM_KEEPALIVE_LEAD_MS` 可调），
+//     远早于 2 小时生命期，因此轮换型凭据的会话窗口永远不会被跨过；
+//   · 真正的网络请求由 `ensureFresh` → `refreshAccount` 做，跨进程锁 + 加密 journal
+//     保证多宿主并发时只有一个真的去续，其余直接复用 journal。
+//
+// 这个心跳只影响连接续期，**不碰业务请求**：任何异常都被吞掉（额度卡片/聊天照常）。
+
+const KEEPALIVE = { timer: null, creds: null, lastAt: 0 }
+
+/** 调试探针（与 loader 的 debugLog 同一套开关：ORCATERM_DEBUG_FILE）。 */
+function trace(line) {
+  const f = process.env.ORCATERM_DEBUG_FILE
+  if (!f) return
+  try {
+    appendFileSync(f, `[${new Date().toISOString()}] keepalive: ${line}\n`)
+  } catch {
+    /* 日志失败不影响续期 */
+  }
+}
+
+/** 距到期多久由心跳续一次（默认 30 分钟；必须明显小于 token 生命期）。 */
+export function keepAliveLeadMs() {
+  const raw = Number(String(process.env.ORCATERM_KEEPALIVE_LEAD_MS ?? "").trim())
+  return Number.isFinite(raw) && raw > 0 ? raw : 30 * 60_000
+}
+
+/** 心跳间隔（默认 10 分钟；下限 30 秒，避免误配成死循环）。 */
+export function keepAliveIntervalMs() {
+  const raw = Number(String(process.env.ORCATERM_KEEPALIVE_INTERVAL_MS ?? "").trim())
+  return Number.isFinite(raw) && raw >= 30_000 ? raw : 10 * 60_000
+}
+
+/**
+ * 一次心跳：只在临期时动手，其余情况光速返回。
+ *
+ * @param {any} [creds] 省略则用最近一次 `noteKeepAlive` 记下的凭据
+ * @param {{ leadMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, now?: () => number }} [options]
+ * @returns {Promise<{ action: "skipped" | "renewed" | "kept" | "expired", reason?: string }>}
+ */
+export async function keepAliveTick(creds, options = {}) {
+  const source = creds && typeof creds === "object" ? creds : KEEPALIVE.creds
+  if (!source) return { action: "skipped", reason: "no-creds" }
+  const now = options.now ?? Date.now
+
+  // 一分钟内只试一次：宿主既轮询额度又跑定时器时不要重复出网。
+  if (now() - KEEPALIVE.lastAt < 60_000) return { action: "skipped", reason: "throttled" }
+
+  const out = await ensureFresh(source, {
+    leadMs: options.leadMs ?? keepAliveLeadMs(),
+    timeoutMs: options.timeoutMs,
+    fetchImpl: options.fetchImpl,
+    now,
+  })
+
+  if (!out.renewed && !out.expired) {
+    // 没到续期窗口（或者 journal 里已有更新的凭据）→ 只更新时钟，别每 10 分钟都去试。
+    KEEPALIVE.lastAt = now()
+    if (out.creds && out.creds !== source) KEEPALIVE.creds = out.creds
+    trace(`skipped reason=not-due lead=${options.leadMs ?? keepAliveLeadMs()}ms`)
+    return { action: "skipped", reason: "not-due" }
+  }
+
+  KEEPALIVE.lastAt = now()
+  if (out.renewed) KEEPALIVE.creds = out.creds
+  trace(out.expired ? `expired reason=${String(out.reason).slice(0, 160)}` : "renewed")
+  return out.expired ? { action: "expired", reason: out.reason } : { action: "renewed" }
+}
+
+/**
+ * 记下最新凭据并（首次调用时）启动心跳定时器。
+ *
+ * 为什么要记凭据：定时器跑在插件宿主进程里，拿不到宿主的 `getAuth`；
+ * 而额度钩子/loader 每次都会把 auth 递进来 —— 那就是心跳能看到的唯一凭据来源。
+ *
+ * @param {any} creds
+ */
+export function noteKeepAlive(creds) {
+  if (creds && typeof creds === "object") KEEPALIVE.creds = creds
+  if (KEEPALIVE.timer) return
+  if (String(process.env.ORCATERM_KEEPALIVE ?? "1").trim() === "0") return
+  const timer = setInterval(() => {
+    void keepAliveTick().catch(() => {})
+  }, keepAliveIntervalMs())
+  timer.unref?.()
+  KEEPALIVE.timer = timer
+}
+
+/** 停掉心跳（测试与宿主热重载用）。 */
+export function stopKeepAlive() {
+  if (KEEPALIVE.timer) clearInterval(KEEPALIVE.timer)
+  KEEPALIVE.timer = null
+  KEEPALIVE.creds = null
+  KEEPALIVE.lastAt = 0
+}
+
+/** 测试用：当前 journal/锁使用的 key（身份优先）。 */
+export function journalKeyOf(creds) {
+  return refreshKey(creds)
+}
+
 /**
  * magpie 的 `auth.refresh` 钩子。
  *
@@ -663,6 +827,8 @@ export async function ensureFresh(creds, options = {}) {
 export function refreshHook(options = {}) {
   return async (authOrGetter, _provider) => {
     const creds = typeof authOrGetter === "function" ? await authOrGetter() : authOrGetter
+    // 宿主自己来续期时，把最新凭据喂给心跳（0.8.3）：它比宿主手里的那份更靠近真相。
+    noteKeepAlive(creds)
     return refreshAccount(creds, options)
   }
 }

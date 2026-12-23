@@ -21,6 +21,7 @@
 import { CAPI_URL, OAUTH_BASE } from "../context.mjs"
 import { credentialOf, csrfCode } from "../credential.mjs"
 import { httpFetch } from "../net.mjs"
+import { keepAliveTick, noteKeepAlive } from "./refresh.mjs"
 
 export const BILLING_ACTION = "DescribeUserBillingStatus"
 
@@ -189,6 +190,10 @@ export function usageHook() {
   return async (input) => {
     try {
       const auth = await resolveAuth(input)
+      // 宿主每隔几分钟就问一次额度 —— 这是插件唯一稳定拿到的「心跳」。
+      // 顺手把凭据续住（0.8.3）：凭据临期时这里会真的去续，其余时候光速返回。
+      noteKeepAlive(auth)
+      void keepAliveTick(auth).catch(() => {})
       const cred = credentialOf(auth)
       if (!cred) return fallbackUsage()
       const cached = USAGE_CACHE.get(cred.key)

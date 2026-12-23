@@ -1,4 +1,4 @@
-> `0.8.2` · provider id `orcaterm`
+> `0.8.3` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -107,8 +107,23 @@ should only be used as a fallback.
 
 | Chain | 有效期 / refresh | 权限面 |
 |---|---|---|
-| QR / `__Secure-ot_session` | Short-lived access token, auto-refreshed | 权限面仅 OrcaTerm |
+| `__Secure-ot_session` session → `OAuthIssueAccessToken` | **不轮换**：同一枚 session 可无限换 JWT ⇒ 真正无限自动续期（续期路线里的第一优先） | 权限面仅 OrcaTerm |
+| 官方长效 `refreshToken`（桌面端） | 轮换型：每续一次换一枚，旧的在会话窗口后作废 ⇒ 必须持续续，**跨窗口即 SESSION_EXPIRED 终局** | 权限面仅 OrcaTerm |
 | Console `uin` + `skey` | Session lifetime, no plugin refresh | Whole Tencent Cloud console |
+
+### 自动续期（0.8.3）
+
+三条防线叠在一起，正常情况下**再也不用扫码**：
+
+1. **心跳**：宿主每隔几分钟会问一次额度（`auth.usage`），插件顺手看一眼凭据；
+   另外自己起一个 10 分钟定时器（`ORCATERM_KEEPALIVE_INTERVAL_MS`），
+   距到期 30 分钟（`ORCATERM_KEEPALIVE_LEAD_MS`）就续 —— 永远跨不过轮换窗口。
+2. **请求时自愈**：任何聊天请求进来时，JWT 距到期 ≤90 秒就先续（`ORCATERM_PREFLIGHT=0` 可关）。
+3. **身份化 journal**：续出来的新凭据写在加密 journal 里，key 用账号身份而不是 token，
+   所以轮换之后宿主手里那枚旧凭据也能命中最新值，不会拿旧 token 把自己打成「需要重新登录」。
+
+真续不动（上游终局）时会明确回 `401` + `X-Magpie-Sign-In: expired`，
+消息里直接给命令：`magpie plugin login orcaterm`。`ORCATERM_KEEPALIVE=0` 可整体关掉心跳。
 
 Responses expose `X-OrcaTerm-Action` and `X-OrcaTerm-Ignored-Params`. Error envelopes include `NEED_UIN_AND_SKEY`,
 `VERIFY_SKEY_UIN_FAILED`, `429` and `10050000`.
@@ -132,4 +147,6 @@ Debugging switches: `ORCATERM_REFRESH_LEAD_MS`, `ORCATERM_CONTEXT_TOKENS`,
 `ORCATERM_TRIM_CHARS`, `ORCATERM_STREAM_IDLE_MS`, `ORCATERM_DEBUG_FILE`,
 `ORCATERM_MIN_INTERVAL_MS`, `ORCATERM_LOGIN_MODE`, `ORCATERM_LOGIN_DEBUG_FILE`,
 `ORCATERM_DIRECT_FETCH`, `ORCATERM_TRANSPORT`, `ORCATERM_STATE_DIR`,
-`ORCATERM_PREFLIGHT` (`0` turns off the request-time renew in the loader).
+`ORCATERM_PREFLIGHT` (`0` turns off the request-time renew in the loader),
+`ORCATERM_KEEPALIVE` (`0` turns off the heartbeat), `ORCATERM_KEEPALIVE_LEAD_MS`,
+`ORCATERM_KEEPALIVE_INTERVAL_MS`.
