@@ -1,4 +1,4 @@
-> `0.8.5` · provider id `orcaterm`
+> `0.8.6` · provider id `orcaterm`
 
 # magpie-orcaterm
 
@@ -150,4 +150,5 @@ Debugging switches: `ORCATERM_REFRESH_LEAD_MS`, `ORCATERM_CONTEXT_TOKENS`,
 `ORCATERM_PREFLIGHT` (`0` turns off the request-time renew in the loader),
 `ORCATERM_KEEPALIVE` (`0` turns off the heartbeat), `ORCATERM_KEEPALIVE_LEAD_MS`,
 `ORCATERM_KEEPALIVE_INTERVAL_MS`.
+
 

@@ -1,6 +1,6 @@
 {
   "package": "magpie-orcaterm",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "name": "orcaterm",
   "providers": [
     "orcaterm"
@@ -10,4 +10,5 @@
     "zh": "非官方腾讯云 OrcaTerm magpie 供应商插件：将内置 AI 助手暴露为 OpenAI 兼容接口，支持 14 个模型，模型名直接标注官方积分倍率，支持微信扫码 / cookie 登录、SSE 翻译和账号级限流。OrcaTerm 积分每月刷新：免费版 1,000 积分，专业版 3,000 积分，未用积分不结转。"
   }
 }
+
 

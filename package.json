@@ -1,6 +1,6 @@
 {
   "name": "magpie-orcaterm",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "description": "Unofficial magpie provider plugin for Tencent Cloud OrcaTerm: OpenAI-compatible endpoint, QR/cookie sign-in, 14 models with official credit multipliers, SSE translation, and monthly AI credit limits.",
   "type": "module",
   "main": "./index.mjs",
@@ -55,4 +55,5 @@
   },
   "homepage": "https://github.com/nircikt/magpie-orcaterm#readme"
 }
+
 
