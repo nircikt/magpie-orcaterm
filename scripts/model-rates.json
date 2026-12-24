@@ -3,19 +3,75 @@
   "group": "orcaterm.内置模型",
   "version": "v_20261217101044",
   "models": {
-    "TokenHub/deepseek-v4-pro": { "rate": 0.31, "vision": false, "deprecated": false },
-    "TokenHub/deepseek-v4-flash": { "rate": null, "vision": false, "deprecated": true },
-    "TokenHub/deepseek-v4.1-flash-1017": { "rate": 0.06, "vision": true, "deprecated": false },
-    "TokenHub/glm-5.3": { "rate": 0.77, "vision": false, "deprecated": false },
-    "TokenHub/glm-5.3-flash": { "rate": 0.08, "vision": true, "deprecated": false },
-    "TokenHub/glm-5.2": { "rate": null, "vision": false, "deprecated": true },
-    "TokenHub/kimi-k3": { "rate": 1.61, "vision": true, "deprecated": false },
-    "Hunyuan3/hy3": { "rate": 0, "vision": false, "deprecated": false },
-    "Hunyuan3/hy4-preview": { "rate": 0, "vision": false, "deprecated": false },
-    "Hunyuan3/hy4": { "rate": 0.32, "vision": false, "deprecated": false },
-    "Hunyuan3/hy4-flash": { "rate": 0.03, "vision": true, "deprecated": false },
-    "TokenHub/minimax-m4": { "rate": 0.32, "vision": true, "deprecated": false },
-    "TokenHub/kimi-k3.1-pro": { "rate": 1.14, "vision": true, "deprecated": false },
-    "TokenHub/glm-5.4": { "rate": 0.77, "vision": true, "deprecated": false }
+    "TokenHub/deepseek-v4-pro": {
+      "rate": 0.31,
+      "vision": false,
+      "deprecated": false
+    },
+    "TokenHub/deepseek-v4-flash": {
+      "rate": null,
+      "vision": false,
+      "deprecated": true
+    },
+    "TokenHub/deepseek-v4.1-flash-1017": {
+      "rate": 0.06,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenHub/glm-5.3": {
+      "rate": 0.77,
+      "vision": false,
+      "deprecated": false
+    },
+    "TokenHub/glm-5.3-flash": {
+      "rate": 0.08,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenHub/glm-5.2": {
+      "rate": null,
+      "vision": false,
+      "deprecated": true
+    },
+    "TokenHub/kimi-k3": {
+      "rate": 1.61,
+      "vision": true,
+      "deprecated": false
+    },
+    "Hunyuan3/hy3": {
+      "rate": 0,
+      "vision": false,
+      "deprecated": false
+    },
+    "Hunyuan3/hy4-preview": {
+      "rate": 0,
+      "vision": false,
+      "deprecated": false
+    },
+    "Hunyuan3/hy4": {
+      "rate": 0.32,
+      "vision": false,
+      "deprecated": false
+    },
+    "Hunyuan3/hy4-flash": {
+      "rate": 0.03,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenHub/minimax-m4": {
+      "rate": 0.32,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenHub/kimi-k3.1-pro": {
+      "rate": 1.14,
+      "vision": true,
+      "deprecated": false
+    },
+    "TokenHub/glm-5.4": {
+      "rate": 0.77,
+      "vision": true,
+      "deprecated": false
+    }
   }
 }
